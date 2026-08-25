@@ -1,0 +1,259 @@
+# Hand-worked example questions -> QueryPlan, written against the CONFIRMED 311 schema in
+# data/schema_notes.md (real column names, real `neighborhood`/`reason`/`type` values pulled from
+# the actual downloaded data — not guessed). Per CLAUDE.md's "planned next step," this file is
+# meant to be written BEFORE planner.py: if a question here can't be expressed in the QueryPlan
+# fields below, that's a signal to fix schema.py first, not to force-fit the example.
+#
+# This file is consumed twice: as few-shot source material for the planner prompt, and as the
+# fixture for the planner-accuracy eval (`pytest -m llm`).
+#
+# QueryPlan fields exercised here: operation, dataset, metric, filters (field/op/value),
+# group_by, time_range (start/end/grain), rank_limit/rank_direction, compare_targets,
+# sufficiency/abstain_reason. See src/boston_query/schema.py for the authoritative Pydantic model.
+#
+# A `time_range` is convenience sugar for "one filter window applied to the whole query." When two
+# different time windows need to be compared side by side (see the `compare` examples below), each
+# side expresses its own window as ordinary `open_dt` gte/lte filters inside its `compare_targets`
+# entry instead of relying on the shared top-level `time_range`.
+
+# ---------------------------------------------------------------------------
+# count
+# ---------------------------------------------------------------------------
+
+- question: "How many noise disturbance complaints were filed in Dorchester in 2023?"
+  operation: count
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: neighborhood, op: eq, value: "Dorchester"}
+    - {field: reason, op: eq, value: "Noise Disturbance"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  notes: "Straightforward count with a categorical + date-window filter."
+
+- question: "How many pothole repair requests were made in 2022?"
+  operation: count
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: type, op: eq, value: "Request for Pothole Repair"}
+  time_range: {start: "2022-01-01", end: "2022-12-31"}
+  notes: "Filters on the fine-grained `type` field rather than the coarser `reason` field."
+
+- question: "How many 311 cases in East Boston were still open at the end of 2024?"
+  operation: count
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: neighborhood, op: eq, value: "East Boston"}
+    - {field: case_status, op: eq, value: "Open"}
+  time_range: {start: "2022-01-01", end: "2024-12-31"}
+  notes: "case_status is a real column (Open/Closed only, confirmed in schema_notes.md); time_range spans the full dataset window since 'still open' cases could have been opened any year."
+
+- question: "How many rodent activity complaints were reported in Roxbury in 2023?"
+  operation: count
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: neighborhood, op: eq, value: "Roxbury"}
+    - {field: type, op: eq, value: "Rodent Activity"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  notes: "Confirms `type` values like 'Rodent Activity' round-trip cleanly through eq filtering."
+
+# ---------------------------------------------------------------------------
+# rank
+# ---------------------------------------------------------------------------
+
+- question: "Which neighborhood had the most pothole complaints in 2022?"
+  operation: rank
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: type, op: eq, value: "Request for Pothole Repair"}
+  group_by: [neighborhood]
+  time_range: {start: "2022-01-01", end: "2022-12-31"}
+  rank_limit: 1
+  rank_direction: desc
+  notes: "Rank op, top 1. Uses `type=Request for Pothole Repair`, NOT `reason=Pothole` — verified against real data that `reason=Pothole` is a rare, separate ~326-row BWSC-specific category (type=BWSC Pothole), while the common case (35k rows) files under `reason=Highway Maintenance`/`type=Request for Pothole Repair`. This is exactly the kind of within-dataset gotcha schema_notes.md's reason/type distinction is meant to catch — 'pothole complaints' in plain English maps to type, not the reason value whose name looks like the obvious match."
+
+- question: "What are the top 5 neighborhoods by number of noise disturbance complaints in 2023?"
+  operation: rank
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: reason, op: eq, value: "Noise Disturbance"}
+  group_by: [neighborhood]
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  rank_limit: 5
+  rank_direction: desc
+  notes: "Top-N rank, N > 1."
+
+- question: "Which complaint reason had the fewest cases in Beacon Hill in 2024?"
+  operation: rank
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: neighborhood, op: eq, value: "Beacon Hill"}
+  group_by: [reason]
+  time_range: {start: "2024-01-01", end: "2024-12-31"}
+  rank_limit: 1
+  rank_direction: asc
+  notes: "Ascending rank (least common), and group_by a non-neighborhood field."
+
+- question: "What are the 3 most common complaint types in the South End in 2023?"
+  operation: rank
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: neighborhood, op: eq, value: "South End"}
+  group_by: [type]
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  rank_limit: 3
+  rank_direction: desc
+  notes: "group_by the 177-value `type` field rather than `reason` or `neighborhood`."
+
+# ---------------------------------------------------------------------------
+# trend
+# ---------------------------------------------------------------------------
+
+- question: "What was the monthly trend of street light outage reports in 2023?"
+  operation: trend
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: reason, op: eq, value: "Street Lights"}
+  time_range: {start: "2023-01-01", end: "2023-12-31", grain: month}
+  notes: "date_trunc('month', open_dt) bucketing."
+
+- question: "How did the number of pothole complaints change month to month in 2022?"
+  operation: trend
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: type, op: eq, value: "Request for Pothole Repair"}
+  time_range: {start: "2022-01-01", end: "2022-12-31", grain: month}
+  notes: "Second month-grain trend example, different filter. Same type=Request for Pothole Repair fix as the rank example above — not reason=Pothole."
+
+- question: "What was the yearly trend in graffiti complaints from 2022 through 2024?"
+  operation: trend
+  dataset: service_requests
+  metric: count
+  filters:
+    - {field: reason, op: eq, value: "Graffiti"}
+  time_range: {start: "2022-01-01", end: "2024-12-31", grain: year}
+  notes: "year grain, spans the full 3-year window."
+
+# ---------------------------------------------------------------------------
+# compare
+# ---------------------------------------------------------------------------
+
+- question: "Compare sanitation complaints between Roxbury and Back Bay in 2024."
+  operation: compare
+  dataset: service_requests
+  metric: count
+  compare_targets:
+    - - {field: neighborhood, op: eq, value: "Roxbury"}
+      - {field: reason, op: eq, value: "Sanitation"}
+      - {field: open_dt, op: gte, value: "2024-01-01"}
+      - {field: open_dt, op: lte, value: "2024-12-31"}
+    - - {field: neighborhood, op: eq, value: "Back Bay"}
+      - {field: reason, op: eq, value: "Sanitation"}
+      - {field: open_dt, op: gte, value: "2024-01-01"}
+      - {field: open_dt, op: lte, value: "2024-12-31"}
+  notes: "Two neighborhoods, same time window — same-side filters repeated per compare_targets entry (no shared top-level time_range needed since both sides use the same window here, but it's still expressed per-side for consistency with the cross-year example below)."
+
+- question: "Compare the number of noise disturbance complaints in 2022 versus 2024."
+  operation: compare
+  dataset: service_requests
+  metric: count
+  compare_targets:
+    - - {field: reason, op: eq, value: "Noise Disturbance"}
+      - {field: open_dt, op: gte, value: "2022-01-01"}
+      - {field: open_dt, op: lte, value: "2022-12-31"}
+    - - {field: reason, op: eq, value: "Noise Disturbance"}
+      - {field: open_dt, op: gte, value: "2024-01-01"}
+      - {field: open_dt, op: lte, value: "2024-12-31"}
+  notes: "Two DIFFERENT time windows compared — this is exactly why compare_targets uses raw open_dt filters instead of the shared top-level time_range field."
+
+- question: "Compare average resolution time for pothole complaints versus noise disturbance complaints in 2023."
+  operation: compare
+  dataset: service_requests
+  metric: avg_resolution_days
+  compare_targets:
+    - - {field: reason, op: eq, value: "Pothole"}
+      - {field: case_status, op: eq, value: "Closed"}
+      - {field: open_dt, op: gte, value: "2023-01-01"}
+      - {field: open_dt, op: lte, value: "2023-12-31"}
+    - - {field: reason, op: eq, value: "Noise Disturbance"}
+      - {field: case_status, op: eq, value: "Closed"}
+      - {field: open_dt, op: gte, value: "2023-01-01"}
+      - {field: open_dt, op: lte, value: "2023-12-31"}
+  notes: "avg_resolution_days metric, filtered to case_status=Closed on both sides since open cases have NULL closed_dt (see schema_notes.md metric caveat)."
+
+# ---------------------------------------------------------------------------
+# lookup
+# ---------------------------------------------------------------------------
+
+- question: "Show me some recent rodent activity complaints in Dorchester."
+  operation: lookup
+  dataset: service_requests
+  filters:
+    - {field: neighborhood, op: eq, value: "Dorchester"}
+    - {field: type, op: eq, value: "Rodent Activity"}
+  notes: "No explicit row count requested -> executor applies its default LIMIT (e.g. 20) and orders by open_dt DESC; this default is a fixed SQL-template behavior, not a QueryPlan field, for MVP simplicity."
+
+- question: "List open pothole complaints in Hyde Park."
+  operation: lookup
+  dataset: service_requests
+  filters:
+    - {field: neighborhood, op: eq, value: "Hyde Park"}
+    - {field: type, op: eq, value: "Request for Pothole Repair"}
+    - {field: case_status, op: eq, value: "Open"}
+  notes: "Multi-filter lookup, no time_range (implicitly all 3 years). Uses type=Request for Pothole Repair, same reason/type gotcha as the rank/trend pothole examples above -- reason=Pothole would silently return the narrow BWSC-only category instead."
+
+- question: "Show me the case details for enquiry ID 101004113298."
+  operation: lookup
+  dataset: service_requests
+  filters:
+    - {field: case_enquiry_id, op: eq, value: 101004113298}
+  notes: "Exact-entity lookup by primary key — real ID pulled from the actual downloaded data during schema inspection."
+
+# ---------------------------------------------------------------------------
+# abstain — sufficiency check, not a SQL-producing plan
+# ---------------------------------------------------------------------------
+
+- question: "Why do noise complaints spike in the summer months?"
+  sufficiency: abstain
+  abstain_reason: "Causal question — 311 case counts can show a correlation with season at best, not establish a cause. Answering 'why' would require the model to invent an explanation the data doesn't support."
+  notes: "Core abstain example per CLAUDE.md's evidence-sufficiency behavior."
+
+- question: "What does the City of Boston officially classify as a 'quality of life' complaint?"
+  sufficiency: abstain
+  abstain_reason: "This asks about Boston's classification policy/documentation, not something computable from 311 case rows. Needs a documentation-style RAG source, which is out of scope for this SQL-only MVP."
+  notes: "Distinguishes 'needs RAG, not built yet' from 'needs a dataset we don't have at all' (next example)."
+
+- question: "Which contractor company is responsible for filling potholes in my neighborhood?"
+  sufficiency: abstain
+  abstain_reason: "The 311 dataset has no contractor/vendor field (confirmed against the full column list in schema_notes.md) — this information isn't in the data at all, regardless of RAG vs SQL."
+  notes: "Abstain due to missing data, not missing capability."
+
+- question: "Is Boston's 311 response time getting better or worse compared to other major US cities?"
+  sufficiency: abstain
+  abstain_reason: "Requires external benchmark data (other cities' 311 systems) that isn't part of this dataset or system."
+  notes: "Abstain due to needing data entirely outside this project's scope, not just a different dataset within Boston's portal."
+
+# ---------------------------------------------------------------------------
+# deferred — kept for later builds (Vision Zero / Building Permits / RAG), NOT exercised by this
+# MVP's planner or eval. Documented here so they aren't silently dropped from the original design.
+# ---------------------------------------------------------------------------
+
+- question: "Which neighborhoods have high traffic complaints but relatively few crashes?"
+  status: deferred
+  reason: "Needs Vision Zero (cross_dataset operation) — 311-only MVP has no crash data."
+
+- question: "Did 311 complaints near a construction site increase after a building permit was issued nearby?"
+  status: deferred
+  reason: "Needs Building Permits + spatial (lat/lon proximity) join — not in MVP scope."
+
+- question: "Find permits involving accessibility upgrades."
+  status: deferred
+  reason: "Needs Building Permits' free-text project descriptions + Contextual RAG — no RAG built in this MVP."

@@ -1,0 +1,21 @@
+case_enquiry_id,open_dt,closed_dt,case_status,on_time,subject,reason,type,neighborhood,location,latitude,longitude
+1,2022-01-05,2022-01-10,Closed,ONTIME,Public Works Department,Pothole,Request for Pothole Repair,Dorchester,1 Main St,42.30,-71.05
+2,2022-02-15,2022-02-20,Closed,ONTIME,Public Works Department,Pothole,Request for Pothole Repair,Dorchester,2 Main St,42.30,-71.05
+3,2022-03-01,,Open,OVERDUE,Public Works Department,Pothole,Request for Pothole Repair,Roxbury,3 Main St,42.32,-71.09
+4,2023-01-10,2023-01-15,Closed,ONTIME,Transportation - Traffic Division,Noise Disturbance,Automotive Noise Disturbance,Dorchester,4 Main St,42.30,-71.05
+5,2023-01-20,2023-01-25,Closed,ONTIME,Transportation - Traffic Division,Noise Disturbance,Automotive Noise Disturbance,Dorchester,5 Main St,42.30,-71.05
+6,2023-02-05,2023-02-08,Closed,ONTIME,Transportation - Traffic Division,Noise Disturbance,Loud Parties/Music/People,Roxbury,6 Main St,42.32,-71.09
+7,2023-06-01,2023-06-10,Closed,ONTIME,Public Works Department,Sanitation,Missed Trash/Recycling/Yard Waste/Bulk Item,Roxbury,7 Main St,42.32,-71.09
+8,2023-06-15,2023-06-20,Closed,ONTIME,Public Works Department,Sanitation,Missed Trash/Recycling/Yard Waste/Bulk Item,Back Bay,8 Main St,42.35,-71.08
+9,2023-07-01,2023-07-05,Closed,ONTIME,Public Works Department,Sanitation,Missed Trash/Recycling/Yard Waste/Bulk Item,Back Bay,9 Main St,42.35,-71.08
+10,2024-01-01,2024-01-08,Closed,ONTIME,Public Works Department,Graffiti,Graffiti Removal,Charlestown,10 Main St,42.38,-71.06
+11,2024-06-01,2024-06-05,Closed,ONTIME,Public Works Department,Graffiti,Graffiti Removal,Charlestown,11 Main St,42.38,-71.06
+12,2024-12-01,,Open,OVERDUE,Inspectional Services,Housing,Unsatisfactory Utilities,East Boston,12 Main St,42.37,-71.04
+13,2024-11-01,,Open,OVERDUE,Inspectional Services,Housing,Unsatisfactory Utilities,East Boston,13 Main St,42.37,-71.04
+14,2022-05-01,2022-05-03,Closed,ONTIME,Public Works Department,Street Lights,Street Light Outages,Beacon Hill,14 Main St,42.36,-71.07
+15,2023-05-01,2023-05-04,Closed,ONTIME,Public Works Department,Street Lights,Street Light Outages,Beacon Hill,15 Main St,42.36,-71.07
+16,2024-05-01,2024-05-06,Closed,ONTIME,Public Works Department,Street Lights,Street Light Outages,Beacon Hill,16 Main St,42.36,-71.07
+17,2023-08-01,2023-08-03,Closed,ONTIME,Inspectional Services,Environmental Services,Rodent Activity,Dorchester,17 Main St,42.30,-71.05
+18,2023-08-10,2023-08-12,Closed,ONTIME,Inspectional Services,Environmental Services,Rodent Activity,Dorchester,18 Main St,42.30,-71.05
+19,2022-09-01,2022-09-02,Closed,ONTIME,Public Works Department,Pothole,Request for Pothole Repair,Roxbury,19 Main St,42.32,-71.09
+20,2022-10-01,,Open,OVERDUE,Public Works Department,Pothole,Request for Pothole Repair,Dorchester,20 Main St,42.30,-71.05
