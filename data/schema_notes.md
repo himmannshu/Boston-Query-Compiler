@@ -157,17 +157,25 @@ count/dedupe on, mirroring `service_requests.case_enquiry_id`.
 
 ## Cross-dataset column-name mismatches (important for the QueryPlan/planner)
 
-The two processed tables do **not** share column names for the same concept — this is why
+The three processed tables do **not** share column names for the same concept — this is why
 `schema.py`'s `KNOWN_COLUMNS` and `sql_templates.py`'s table metadata are keyed per-dataset, not a
 single shared whitelist:
 
-| concept | `service_requests` | `vision_zero_crashes` |
-|---|---|---|
-| primary key | `case_enquiry_id` | `crash_id` (synthetic) |
-| timestamp | `open_dt` | `dispatch_ts` |
-| latitude | `latitude` | `lat` |
-| longitude | `longitude` | `long` |
-| neighborhood | `neighborhood` | *(none — no neighborhood field in this dataset, by design decision this MVP does not add a boundary-polygon dataset to derive one; cross-dataset joins are lat/lon-proximity + time-window only, not neighborhood-aggregated)* |
+| concept | `service_requests` | `vision_zero_crashes` | `building_permits` |
+|---|---|---|---|
+| primary key | `case_enquiry_id` | `crash_id` (synthetic) | `permitnumber` |
+| timestamp | `open_dt` | `dispatch_ts` | `issued_date` |
+| latitude | `latitude` | `lat` | `y_latitude` |
+| longitude | `longitude` | `long` | `x_longitude` |
+| neighborhood | `neighborhood` | *(none)* | `city` (confusingly named — holds neighborhood names, not "Boston") |
+
+**Neighborhood values are a THIRD, differently-formatted taxonomy in `building_permits.city`** —
+confirmed while building the RAG examples: `service_requests.neighborhood` has `"Back Bay"`, but
+`building_permits.city` has `"Boston/Back Bay"` for the same neighborhood (also seen: plain
+`"Boston"` vs `"BOSTON"` case variants, trailing-slash variants like `"South Boston/"`). Never
+assume a neighborhood string from one dataset is valid in another — the planner's few-shot
+examples and prompt must show the real value for whichever dataset is being filtered.
+`vision_zero_crashes` still has no neighborhood-equivalent field at all.
 
 ## Cross-dataset join performance — bounding-box pre-filter required
 
@@ -190,3 +198,75 @@ the margin) — see the `_METERS_PER_DEGREE_LON_AT_BOSTON_LATITUDE` comment in `
 - Assign synthetic `crash_id` via `row_number()`.
 - Drop `xstreet1`, `xstreet2`, `x_cord`, `y_cord` (not used).
 - Write to `data/processed/vision_zero_crashes.parquet`.
+
+---
+
+# Approved Building Permits — Confirmed Schema (2022–2024)
+
+Source: Analyze Boston CKAN API, dataset `approved-building-permits`
+(https://data.boston.gov/dataset/approved-building-permits), one CSV resource (not year-split).
+
+Downloaded: `data/raw/building_permits.csv` (661,051 rows full history, 2006–2026; 237MB).
+Filtered to **2022-01-01 through 2024-12-31 at data_prep time** → **115,811 rows**.
+
+## Columns kept (from `DESCRIBE`, confirmed against real data)
+
+| column | type | notes |
+|---|---|---|
+| `permitnumber` | VARCHAR | primary key |
+| `worktype` | VARCHAR | 76 distinct values, terse codes (`ELECTRICAL`, `PLUMBING`, `INTREN`, `EXTREN`, `FA`, `ROOF`, ...) |
+| `permittypedescr` | VARCHAR | 13 distinct values — the real permit-category field (`Short Form Bldg Permit`, `Electrical Permit`, `Long Form/Alteration Permit`, `Amendment to a Long Form`, `Certificate of Occupancy`, ...) |
+| `comments` | VARCHAR | **the real free-text field** — 99.94% non-null, 93% >20 chars in the 2022-2024 window, genuine natural-language project narratives (see below). **`description` was dropped** — confirmed to be a coarse ~44-value categorical (`Electrical`, `Renovations - Interior NSC`, `Interior/Exterior Work`, ...), essentially a near-duplicate of `permittypedescr`, NOT free text, despite what the name suggests. Don't assume a field named "description" is prose without checking. |
+| `declared_valuation` | DOUBLE (cast from `"$36,500.00"`-style VARCHAR) | `replace($, '') → replace(,, '') → CAST AS DOUBLE` in data_prep |
+| `issued_date` | TIMESTAMP (cast from TIMESTAMPTZ, same reasoning as vision_zero_crashes' dispatch_ts) | |
+| `status` | VARCHAR | `Open` (377,749 full-history) / `Closed` (283,297) / `Issued` (3) / `Stop Work` (2) |
+| `occupancytype` | VARCHAR | 21 distinct values |
+| `sq_feet` | DOUBLE | |
+| `address` / `city` / `zip` | VARCHAR | `city` is the neighborhood-equivalent field — see the cross-dataset mismatch table above |
+| `y_latitude` / `x_longitude` | DOUBLE | 1.5% null in the 2022-2024 window (unlike vision_zero_crashes' 0% and service_requests' 0.39%) |
+
+Dropped (not used in this build): `case_title`-equivalent `description` (see above), `comments`'
+sibling `applicant` (no contractor/applicant field kept — a "which contractor..." question is a
+legitimate abstain case, same shape as service_requests' missing contractor field), `total_fees`,
+`property_id`, `parcel_id`, `gpsx`/`gpsy` (redundant with y_latitude/x_longitude), `state`,
+`expiration_date`.
+
+## Contextual RAG corpus scoping
+
+Real data check before building the retrieval index: **~108k of the 115,811 2022-2024 rows** have
+`comments` >20 chars, but most of that volume is routine, non-substantive permits (electrical,
+plumbing, gas — e.g. `"furnace replacement OXBOXJ801V100"`) not worth semantic search over.
+Narrowing to `permittypedescr IN ('Long Form/Alteration Permit', 'Amendment to a Long Form')`
+(substantive renovation/construction/amendment projects — the kind of work someone would actually
+search "accessibility upgrades" or "roof deck construction" against) gives **9,032 rows**, of
+which 9,005 have non-trivial comments. This is the indexed RAG corpus (`RAG_PERMIT_TYPES` in
+`retrieval.py`); the full 115,811-row table remains queryable via ordinary count/rank/trend/lookup.
+
+**Contextualization**: per an explicit build decision (real LLM-per-row contextualization was
+costed out — even at Groq's free tier, thousands of calls to contextualize the full corpus was
+judged not worth the build time for this project), each row's `context_text` is a **template**
+that deterministically prepends its own structured fields before its `comments` text, e.g.:
+`"Long Form/Alteration Permit (EXTREN) permit issued 2023-05-01 in Dorchester, declared valuation
+$45,000. <comments text>"`. This adapts Anthropic's Contextual Retrieval technique (an LLM
+summarizes a chunk's place in a larger surrounding document) to a dataset shape where each row
+already *is* its own document — there's no larger document to summarize, so the row's own metadata
+serves as the context instead. See `retrieval.py`'s module docstring.
+
+**Retrieval pipeline** (`retrieval.py`): contextual BM25 via DuckDB's `fts` extension
+(`PRAGMA create_fts_index`) + contextual dense embeddings (`sentence-transformers/all-MiniLM-L6-v2`,
+384-dim, local/CPU, zero API cost, ~500 sentences/sec measured — the full 9k-row corpus indexes in
+~18s) + Reciprocal Rank Fusion (k=60, top 30 candidates from each of BM25/dense) + a cross-encoder
+reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`, also local) over the fused top 20, returning the
+final top-N. The embedding index and FTS index are persisted in a dedicated DuckDB file
+(`data/processed/permits_rag_index.duckdb`, built once via `python -m boston_query.retrieval`) —
+separate from the ordinary `building_permits.parquet` used by the SQL-templated operations, since
+`array_cosine_similarity`/FTS need a real table with the embedding column and FTS index, not an
+ephemeral view over Parquet.
+
+## Normalization applied in `data_prep.py`
+
+- Filter to `issued_date` between 2022-01-01 and 2024-12-31.
+- Cast `issued_date` from TIMESTAMPTZ to plain TIMESTAMP; clean `declared_valuation` to DOUBLE.
+- Drop `description`, `applicant`, `total_fees`, `property_id`, `parcel_id`, `gpsx`, `gpsy`,
+  `state`, `expiration_date` (see above).
+- Write to `data/processed/building_permits.parquet`.

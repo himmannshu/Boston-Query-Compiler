@@ -18,6 +18,7 @@ PROCESSED_DIR = Path(__file__).resolve().parents[2] / "data" / "processed"
 DEFAULT_PARQUET_PATHS: dict[Dataset, Path] = {
     "service_requests": PROCESSED_DIR / "service_requests.parquet",
     "vision_zero_crashes": PROCESSED_DIR / "vision_zero_crashes.parquet",
+    "building_permits": PROCESSED_DIR / "building_permits.parquet",
 }
 
 
@@ -44,6 +45,17 @@ def connect(parquet_paths: dict[Dataset, Path] = DEFAULT_PARQUET_PATHS) -> duckd
 
 
 def execute_plan(con: duckdb.DuckDBPyConnection, plan: QueryPlan) -> Evidence:
+    if plan.operation == "search":
+        from . import retrieval
+
+        result = retrieval.search(plan)
+        return Evidence(
+            sql="<contextual retrieval: BM25 + dense embeddings + RRF + cross-encoder rerank over building_permits.comments>",
+            params={"search_query": plan.search_query, "search_limit": plan.search_limit or 10},
+            columns=result.columns,
+            rows=result.rows,
+        )
+
     sql, params = build_sql(plan)
     result = con.execute(sql, params)
     columns = [d[0] for d in result.description]

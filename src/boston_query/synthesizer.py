@@ -1,5 +1,5 @@
 """Evidence -> prose, via a Groq chat completion. Never asked to compute anything -- only to
-phrase numbers/rows it's handed, which are the literal DuckDB query results.
+phrase numbers/rows it's handed, which are the literal DuckDB/retrieval query results.
 """
 
 from __future__ import annotations
@@ -13,13 +13,19 @@ from . import config
 from .executor import Evidence
 from .schema import QueryPlan
 
-SYSTEM_PROMPT = """You answer questions about Boston 311 service requests using ONLY the evidence
-block you're given -- the literal output of a SQL query that already ran. You must:
+SYSTEM_PROMPT = """You answer questions about Boston city data (311 service requests, Vision Zero
+crashes, building permits) using ONLY the evidence block you're given -- the literal output of a
+query that already ran (SQL for aggregates/lookups, contextual retrieval for search results). You
+must:
 - Only state numbers that appear verbatim in the evidence. Never round, recompute, estimate, or
   average anything yourself.
-- Be concise: 1-3 sentences, direct answer first.
-- If the evidence is an empty result set, say plainly that no matching cases were found -- don't
-  imply a zero-shaped answer wasn't checked.
+- For aggregate/count/rank/trend/compare evidence: be concise, 1-3 sentences, direct answer first.
+- For search/lookup evidence (multiple descriptive rows, e.g. building permits found by a
+  retrieval query): briefly summarize what was found in prose, naming a few representative permit
+  numbers with a short description of what makes each relevant -- don't just list bare IDs with no
+  context, and don't try to describe every single row if there are many.
+- If the evidence is an empty result set, say plainly that nothing matched -- don't imply a
+  zero-shaped answer wasn't checked.
 - Do not add caveats, disclaimers, or suggestions beyond what the evidence supports.
 """
 
@@ -38,12 +44,17 @@ def _numeric_tokens(text: str) -> set[str]:
 
 
 def _evidence_numeric_tokens(evidence: Evidence) -> set[str]:
+    """Every number-looking token that appears anywhere in the evidence, stringified. Covers not
+    just numeric (int/float) columns but numbers embedded in dates, addresses, permit numbers,
+    etc. -- e.g. a lookup/search result's issued_date=2024-02-06 should let the synthesizer say
+    "issued in 2024" without tripping the fidelity guard, since "2024" is genuinely in the
+    evidence, just not as its own typed numeric value."""
     tokens: set[str] = set()
     for row in evidence.rows:
         for value in row:
-            if isinstance(value, (int, float)):
-                tokens.add(str(value))
-                tokens.add(f"{value:,}" if isinstance(value, int) else str(value))
+            tokens |= _numeric_tokens(str(value))
+            if isinstance(value, int):
+                tokens.add(f"{value:,}")
     return tokens
 
 

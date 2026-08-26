@@ -22,7 +22,7 @@ from .schema import DATE_COLUMN, KNOWN_COLUMNS, LATLON_COLUMNS, QueryPlan
 
 EXAMPLES_PATH = Path(__file__).resolve().parents[2] / "examples" / "questions.yaml"
 
-# A representative subset of examples/questions.yaml -- one or two per operation across both
+# A representative subset of examples/questions.yaml -- one or two per operation across all three
 # datasets, plus abstain cases, kept small to bound prompt size. Pulled by question text so the
 # plan JSON itself stays the single source of truth (examples/questions.yaml), not duplicated here.
 FEWSHOT_QUESTIONS = [
@@ -35,8 +35,14 @@ FEWSHOT_QUESTIONS = [
     "What was the monthly trend of bike crashes in 2023?",
     "How many pothole complaints in Dorchester in 2023 were within 500 meters and 30 days of a Vision Zero crash?",
     "Which neighborhoods have noise complaints reported near a Vision Zero crash?",
+    "How many noise complaints in Roxbury in 2023 were within 100 meters and 7 days of a Long Form/Alteration building permit?",
+    "Which neighborhood had the most building permits issued in 2022?",
+    "What was the average declared valuation of building permits issued in Back Bay in 2023?",
+    "Find building permits involving accessibility upgrades.",
+    "Find permits for roof deck construction in Dorchester.",
     "Why do noise complaints spike in the summer months?",
     "Which neighborhoods have the most Vision Zero crashes?",
+    "Which contractor filed the most building permits in 2023?",
 ]
 
 KNOWN_NEIGHBORHOODS = [
@@ -56,7 +62,8 @@ Respond with ONLY a single JSON object. No prose, no markdown code fences, no ex
 
 ## Datasets
 
-Two datasets, with DIFFERENT column names for similar concepts -- never mix them up:
+Three datasets, with DIFFERENT column names for similar concepts across all of them -- never mix
+them up (e.g. never filter service_requests on `city`, or building_permits on `neighborhood`):
 
 - "service_requests": Boston 311 service requests. Columns: {sorted(KNOWN_COLUMNS["service_requests"])}.
   Date column: {DATE_COLUMN["service_requests"]}. Lat/lon columns: {LATLON_COLUMNS["service_requests"]}.
@@ -64,21 +71,33 @@ Two datasets, with DIFFERENT column names for similar concepts -- never mix them
   Date column: {DATE_COLUMN["vision_zero_crashes"]}. Lat/lon columns: {LATLON_COLUMNS["vision_zero_crashes"]}.
   mode_type is exactly "mv" (motor vehicle) / "ped" (pedestrian) / "bike". location_type is
   "Street" / "Intersection" / "Other". This dataset has NO neighborhood field -- see Abstention.
+- "building_permits": Approved building permits. Columns: {sorted(KNOWN_COLUMNS["building_permits"])}.
+  Date column: {DATE_COLUMN["building_permits"]}. Lat/lon columns: {LATLON_COLUMNS["building_permits"]}.
+  `city` is the neighborhood-equivalent field here -- NOT `neighborhood`, and its values are a
+  DIFFERENT taxonomy than service_requests' `neighborhood` (e.g. "Boston/Back Bay" here vs.
+  "Back Bay" in service_requests -- always use the value shown in this dataset's own few-shot
+  examples, never borrow a value from another dataset). `status` is "Open"/"Closed" (mostly;
+  "Issued"/"Stop Work" are rare). `comments` is a genuine free-text project description field --
+  use it with the "search" operation, not `eq`/`contains` filters, for anything semantic (see
+  below). There is NO contractor/applicant field -- see Abstention.
 
 ## QueryPlan fields
 
-- operation: one of "lookup", "count", "rank", "compare", "trend", "cross_dataset". Omit (null) if
-  abstaining.
-- dataset: "service_requests" or "vision_zero_crashes" -- the PRIMARY dataset the question is
-  about (for cross_dataset, the side driving the count).
-- metric: "count" or "avg_resolution_days". Required for count/rank/trend/compare, omit for
-  lookup and cross_dataset (cross_dataset always counts distinct primary rows).
+- operation: one of "lookup", "count", "rank", "compare", "trend", "cross_dataset", "search".
+  Omit (null) if abstaining.
+- dataset: "service_requests", "vision_zero_crashes", or "building_permits" -- the PRIMARY dataset
+  the question is about (for cross_dataset, the side driving the count; for search, always
+  "building_permits", the only indexed dataset).
+- metric: "count", "avg_resolution_days", or "avg_valuation". Required for count/rank/trend/compare,
+  omit for lookup/cross_dataset/search (cross_dataset always counts distinct primary rows; search
+  always returns ranked text results, no aggregate).
   avg_resolution_days = AVG(closed_dt - open_dt in days); ONLY valid when dataset =
-  "service_requests" AND filtered to case_status = "Closed" (open cases have no closed_dt;
-  vision_zero_crashes has no open_dt/closed_dt at all).
+  "service_requests" AND filtered to case_status = "Closed" (open cases have no closed_dt).
+  avg_valuation = AVG(declared_valuation); ONLY valid when dataset = "building_permits".
 - filters: list of {{field, op, value}}. field must be a real column of `dataset` (see above).
   op is one of: eq, neq, in, gt, gte, lt, lte, contains. value is a string/number, or a list of
-  strings only when op is "in".
+  strings only when op is "in". For search, filters (if any) narrow the retrieval candidate pool
+  using the same mechanism, against building_permits' structured columns (e.g. `city`).
 - group_by: list of field names from `dataset` (for rank, exactly one field).
 - time_range: {{start, end, grain}}, dates as "YYYY-MM-DD". grain (day/week/month/year) is
   REQUIRED for trend, unused otherwise. Only use time_range for a single shared time window; if a
@@ -87,10 +106,18 @@ Two datasets, with DIFFERENT column names for similar concepts -- never mix them
 - rank_limit, rank_direction ("asc"/"desc"): required for rank.
 - compare_targets: for "compare", a list of 2+ filter-lists (all against `dataset`), one per side
   being compared. Each side's filters are independent (can include its own date-column range).
-- cross_dataset only: secondary_dataset (must differ from `dataset`), secondary_filters (filters
-  on the secondary side, same field rules as `filters` but against secondary_dataset's columns),
-  radius_meters (required, >0), time_window_days (required, >=0). group_by (if used) groups by
-  PRIMARY dataset fields only -- the secondary dataset's own fields can't be grouped on directly.
+- cross_dataset only: secondary_dataset (must differ from `dataset`; any pairing of the 3 datasets
+  works), secondary_filters (filters on the secondary side, same field rules as `filters` but
+  against secondary_dataset's columns), radius_meters (required, >0), time_window_days (required,
+  >=0, matches records in EITHER direction in time, not specifically before/after). group_by (if
+  used) groups by PRIMARY dataset fields only -- the secondary dataset's own fields can't be
+  grouped on directly.
+- search only (dataset must be "building_permits"): search_query (required, non-empty, natural-
+  language description of what to find -- e.g. "accessibility upgrades", "roof deck construction"),
+  search_limit (how many results to return, default 10 if omitted). Use search when the question
+  needs to find permits by the CONTENT/MEANING of their project description, not a structured
+  attribute -- e.g. "find permits involving X" or "permits about Y" -- never try to answer this
+  kind of question with a `comments` eq/contains filter.
 - sufficiency: "answerable" or "abstain". abstain_reason: required (and only used) when abstaining.
 
 ## Known neighborhood values (service_requests only; use exact match with `eq`, NOT a clean taxonomy)
@@ -98,7 +125,9 @@ Two datasets, with DIFFERENT column names for similar concepts -- never mix them
 {KNOWN_NEIGHBORHOODS}
 Note some of these overlap (e.g. "Allston", "Brighton", and "Allston / Brighton" are three
 different literal values) -- use whichever single value the question most directly names, don't
-guess a merge.
+guess a merge. building_permits' `city` field uses a DIFFERENT set of neighborhood strings --
+don't reuse this list for that dataset; use the exact values shown in building_permits few-shot
+examples instead.
 
 ## Known reason/type gotchas (service_requests) -- do not infer a `reason` value purely from wording similarity
 
@@ -119,11 +148,14 @@ guess a merge.
 
 Set sufficiency = "abstain" (operation and metric left null) when the question:
 - Asks "why" something happened (causal) -- case counts show correlation at best.
-- Needs data not in either dataset (e.g. contractor names, other cities' data, building permits).
+- Needs data not in any of the 3 datasets (e.g. contractor/applicant names, other cities' data).
 - Asks about Boston's documentation/policy/classification rather than computable case data.
 - Asks to group/rank Vision Zero crashes by neighborhood -- vision_zero_crashes has no
   neighborhood field, and this system's cross-dataset joins are direct lat/lon-proximity +
   time-window matches between individual records, not neighborhood-boundary polygon assignment.
+- Asks about a specific before/after temporal ordering across datasets (e.g. "did X increase
+  after Y") -- cross_dataset's time_window_days is symmetric (matches nearby in time either
+  direction), it cannot express "only after."
 Always give a specific abstain_reason explaining what's missing, not a generic refusal.
 """
 

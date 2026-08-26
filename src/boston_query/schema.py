@@ -11,12 +11,13 @@ from typing import Literal
 
 from pydantic import BaseModel, model_validator
 
-Dataset = Literal["service_requests", "vision_zero_crashes"]
+Dataset = Literal["service_requests", "vision_zero_crashes", "building_permits"]
 
 # Source of truth: data/schema_notes.md, confirmed against the actual downloaded source CSVs.
-# Columns kept in data/processed/*.parquet by data_prep.py. Keyed per dataset because the two
-# tables do NOT share column names for the same concept (e.g. latitude/longitude vs lat/long,
-# open_dt vs dispatch_ts) -- see schema_notes.md's cross-dataset mismatch table.
+# Columns kept in data/processed/*.parquet by data_prep.py. Keyed per dataset because the tables
+# do NOT share column names for the same concept (e.g. latitude/longitude vs lat/long vs
+# y_latitude/x_longitude, open_dt vs dispatch_ts vs issued_date, neighborhood vs city) -- see
+# schema_notes.md's cross-dataset mismatch table.
 KNOWN_COLUMNS: dict[Dataset, frozenset[str]] = {
     "service_requests": frozenset(
         {
@@ -45,18 +46,45 @@ KNOWN_COLUMNS: dict[Dataset, frozenset[str]] = {
             "long",
         }
     ),
+    "building_permits": frozenset(
+        {
+            "permitnumber",
+            "worktype",
+            "permittypedescr",
+            "comments",
+            "declared_valuation",
+            "issued_date",
+            "status",
+            "occupancytype",
+            "sq_feet",
+            "address",
+            "city",
+            "zip",
+            "y_latitude",
+            "x_longitude",
+        }
+    ),
 }
 
 # Dataset-specific column roles the SQL template layer needs (see sql_templates.py).
-DATE_COLUMN: dict[Dataset, str] = {"service_requests": "open_dt", "vision_zero_crashes": "dispatch_ts"}
+DATE_COLUMN: dict[Dataset, str] = {
+    "service_requests": "open_dt",
+    "vision_zero_crashes": "dispatch_ts",
+    "building_permits": "issued_date",
+}
 LATLON_COLUMNS: dict[Dataset, tuple[str, str]] = {
     "service_requests": ("latitude", "longitude"),
     "vision_zero_crashes": ("lat", "long"),
+    "building_permits": ("y_latitude", "x_longitude"),
 }
-ID_COLUMN: dict[Dataset, str] = {"service_requests": "case_enquiry_id", "vision_zero_crashes": "crash_id"}
+ID_COLUMN: dict[Dataset, str] = {
+    "service_requests": "case_enquiry_id",
+    "vision_zero_crashes": "crash_id",
+    "building_permits": "permitnumber",
+}
 
-Operation = Literal["lookup", "count", "rank", "compare", "trend", "cross_dataset"]
-Metric = Literal["count", "avg_resolution_days"]
+Operation = Literal["lookup", "count", "rank", "compare", "trend", "cross_dataset", "search"]
+Metric = Literal["count", "avg_resolution_days", "avg_valuation"]
 Grain = Literal["day", "week", "month", "year"]
 
 
@@ -115,6 +143,11 @@ class QueryPlan(BaseModel):
     radius_meters: float | None = None
     time_window_days: float | None = None
 
+    # search only: contextual retrieval (BM25 + dense embeddings + RRF + rerank) over
+    # building_permits' free-text `comments`, optionally narrowed by `filters`/`time_range`.
+    search_query: str | None = None
+    search_limit: int | None = None
+
     sufficiency: Literal["answerable", "abstain"] = "answerable"
     abstain_reason: str | None = None
 
@@ -134,8 +167,10 @@ class QueryPlan(BaseModel):
 
         if self.metric == "avg_resolution_days" and self.dataset != "service_requests":
             raise ValueError("avg_resolution_days is only meaningful for service_requests (needs open_dt/closed_dt)")
+        if self.metric == "avg_valuation" and self.dataset != "building_permits":
+            raise ValueError("avg_valuation is only meaningful for building_permits (needs declared_valuation)")
 
-        if self.operation not in ("compare", "lookup", "cross_dataset") and self.metric is None:
+        if self.operation not in ("compare", "lookup", "cross_dataset", "search") and self.metric is None:
             raise ValueError(f"metric is required for operation {self.operation!r}")
         if self.operation == "rank" and not self.group_by:
             raise ValueError("rank requires at least one group_by field")
@@ -162,4 +197,9 @@ class QueryPlan(BaseModel):
             _check_fields_known(
                 [f.field for f in self.secondary_filters], self.secondary_dataset, "secondary_filters"
             )
+        if self.operation == "search":
+            if self.dataset != "building_permits":
+                raise ValueError("search is only supported for dataset='building_permits' (the only indexed dataset)")
+            if not self.search_query or not self.search_query.strip():
+                raise ValueError("search requires a non-empty search_query")
         return self

@@ -4,12 +4,12 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.syntax import Syntax
 
 from .executor import connect, execute_plan
 from .planner import plan_question
 from .schema import QueryPlan
-from .sql_templates import build_sql
 from .synthesizer import synthesize
 
 app = typer.Typer(add_completion=False)
@@ -30,7 +30,7 @@ def main(
     json_output: Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON instead of formatted output.")] = False,
     model: Annotated[str | None, typer.Option("--model", help="Override the planner/synthesizer model.")] = None,
 ):
-    """Ask a question about Boston 311 service requests (2022-2024)."""
+    """Ask a question about Boston 311 service requests, Vision Zero crashes, or building permits (2022-2024)."""
     offline = plan_file is not None
 
     try:
@@ -50,19 +50,19 @@ def main(
         if json_output:
             print(json.dumps({"abstain": True, "reason": plan.abstain_reason}))
         else:
-            console.print(f"\n[yellow]Abstaining:[/yellow] {plan.abstain_reason}")
+            console.print(f"\n[yellow]Abstaining:[/yellow] {escape(plan.abstain_reason)}")
         raise typer.Exit(code=1)
 
-    sql, params = build_sql(plan)
     con = connect()
     evidence = execute_plan(con, plan)
+    sql, params = evidence.sql, evidence.params
 
     if not json_output:
         console.print("\n[bold]SQL:[/bold]")
         console.print(Syntax(sql, "sql"))
-        console.print(f"[dim]params: {params}[/dim]")
+        console.print(f"[dim]params: {escape(str(params))}[/dim]")
         console.print("\n[bold]Evidence:[/bold]")
-        console.print(evidence.as_dicts())
+        console.print(evidence.as_dicts(), markup=False)
 
     if offline:
         # --plan-file means "don't touch Groq at all" -- evidence itself is the offline result.
@@ -104,7 +104,7 @@ def main(
         )
     else:
         console.print("\n[bold]Answer:[/bold]")
-        console.print(answer)
+        console.print(answer, markup=False)
 
 
 if __name__ == "__main__":

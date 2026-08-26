@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from boston_query.executor import Evidence
 from boston_query.synthesizer import numeric_fidelity_ok
 
@@ -44,3 +46,15 @@ def test_fidelity_still_fails_for_number_absent_from_both():
     assert not numeric_fidelity_ok(
         "There were 500 cases in 2023.", ev, context="How many cases were filed in 2023?"
     )
+
+
+def test_fidelity_allows_year_from_a_date_column():
+    # Regression: dates weren't captured by the old int/float-only check, so any natural mention
+    # of the year from a lookup/search result's date column incorrectly failed the guard.
+    ev = _evidence([("ALT123", datetime(2024, 2, 6))], columns=["permitnumber", "issued_date"])
+    assert numeric_fidelity_ok("This permit was issued in 2024.", ev)
+
+
+def test_fidelity_allows_number_embedded_in_a_string_field():
+    ev = _evidence([("42 Charles St",)], columns=["address"])
+    assert numeric_fidelity_ok("The project is located at 42 Charles St.", ev)

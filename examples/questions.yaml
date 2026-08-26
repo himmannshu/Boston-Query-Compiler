@@ -290,9 +290,99 @@
   time_window_days: 14
   notes: "cross_dataset with group_by -- groups by the PRIMARY dataset's neighborhood field (service_requests has it, vision_zero_crashes doesn't). Neighborhoods with zero matches are absent from results (EXISTS-filtered join, not a left join with zero-fill)."
 
+- question: "How many noise complaints in Roxbury in 2023 were within 100 meters and 7 days of a Long Form/Alteration building permit?"
+  operation: cross_dataset
+  dataset: service_requests
+  filters:
+    - {field: neighborhood, op: eq, value: "Roxbury"}
+    - {field: reason, op: eq, value: "Noise Disturbance"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  secondary_dataset: building_permits
+  secondary_filters:
+    - {field: permittypedescr, op: eq, value: "Long Form/Alteration Permit"}
+  radius_meters: 100
+  time_window_days: 7
+  notes: "cross_dataset is fully generic across all 3 datasets (schema.py's per-dataset DATE_COLUMN/LATLON_COLUMNS/ID_COLUMN dicts already covered building_permits) -- this example needed zero new code, just verification. secondary_filters narrows to substantive permits, matching the intuition that construction noise near renovation projects is a real signal worth surfacing."
+
+# ---------------------------------------------------------------------------
+# building_permits — same structured operations, third dataset, third neighborhood taxonomy (city
+# field, e.g. "Boston/Back Bay" -- not "Back Bay" like service_requests). Plus avg_valuation, a
+# metric unique to this dataset (declared_valuation).
+# ---------------------------------------------------------------------------
+
+- question: "How many building permits were issued in Dorchester in 2023?"
+  operation: count
+  dataset: building_permits
+  metric: count
+  filters:
+    - {field: city, op: eq, value: "Dorchester"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  notes: "Same count shape, third dataset."
+
+- question: "Which neighborhood had the most building permits issued in 2022?"
+  operation: rank
+  dataset: building_permits
+  metric: count
+  group_by: [city]
+  time_range: {start: "2022-01-01", end: "2022-12-31"}
+  rank_limit: 5
+  rank_direction: desc
+  notes: "group_by city -- building_permits' neighborhood-equivalent field."
+
+- question: "What was the monthly trend of building permits issued in 2023?"
+  operation: trend
+  dataset: building_permits
+  metric: count
+  time_range: {start: "2023-01-01", end: "2023-12-31", grain: month}
+  notes: "trend on issued_date."
+
+- question: "Show me some recent building permits issued in Roxbury."
+  operation: lookup
+  dataset: building_permits
+  filters:
+    - {field: city, op: eq, value: "Roxbury"}
+  notes: "lookup defaults to ORDER BY issued_date DESC."
+
+- question: "What was the average declared valuation of building permits issued in Back Bay in 2023?"
+  operation: count
+  dataset: building_permits
+  metric: avg_valuation
+  filters:
+    - {field: city, op: eq, value: "Boston/Back Bay"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  notes: "avg_valuation is building_permits-only (needs declared_valuation). city value is 'Boston/Back Bay' here, NOT 'Back Bay' -- confirmed against real data this is a third, differently-formatted neighborhood taxonomy vs. service_requests. See schema_notes.md."
+
+# ---------------------------------------------------------------------------
+# search — contextual retrieval (BM25 + dense embeddings + RRF + cross-encoder rerank) over
+# building_permits' comments field, scoped to substantive permit types (see schema_notes.md).
+# filters/time_range (if present) narrow the corpus before retrieval, same Filter/TimeRange types
+# as the SQL-templated operations. No metric field -- search always returns ranked text results.
+# ---------------------------------------------------------------------------
+
+- question: "Find building permits involving accessibility upgrades."
+  operation: search
+  dataset: building_permits
+  search_query: "accessibility upgrades"
+  search_limit: 5
+  notes: "Core RAG example -- verbatim from CLAUDE.md's original design. No structured filters; pure semantic search over comments."
+
+- question: "Find permits for roof deck construction in Dorchester."
+  operation: search
+  dataset: building_permits
+  search_query: "roof deck construction"
+  filters:
+    - {field: city, op: eq, value: "Dorchester"}
+  search_limit: 5
+  notes: "Hybrid: structured filter (city) narrows the candidate pool before BM25/dense/RRF/rerank runs, same filters mechanism as the SQL operations."
+
 # ---------------------------------------------------------------------------
 # abstain — sufficiency check, not a SQL-producing plan
 # ---------------------------------------------------------------------------
+
+- question: "Which contractor filed the most building permits in 2023?"
+  sufficiency: abstain
+  abstain_reason: "building_permits has no contractor/applicant field in this build's processed schema (the raw source has an 'applicant' column, deliberately dropped -- see schema_notes.md) -- this information isn't queryable regardless of RAG vs SQL."
+  notes: "Mirrors the 311 'contractor' abstain example -- same missing-field shape, different dataset."
 
 - question: "Which neighborhoods have the most Vision Zero crashes?"
   sufficiency: abstain
@@ -320,14 +410,10 @@
   notes: "Abstain due to needing data entirely outside this project's scope, not just a different dataset within Boston's portal."
 
 # ---------------------------------------------------------------------------
-# deferred — kept for later builds (Building Permits / contextual RAG), NOT exercised by this
-# build's planner or eval. Documented here so they aren't silently dropped from the original design.
+# deferred — kept for later builds, NOT exercised by this build's planner or eval. Documented here
+# so they aren't silently dropped from the original design.
 # ---------------------------------------------------------------------------
 
 - question: "Did 311 complaints near a construction site increase after a building permit was issued nearby?"
   status: deferred
-  reason: "Needs Building Permits + spatial (lat/lon proximity) join — not in MVP scope."
-
-- question: "Find permits involving accessibility upgrades."
-  status: deferred
-  reason: "Needs Building Permits' free-text project descriptions + Contextual RAG — no RAG built in this MVP."
+  reason: "cross_dataset's time_window_days is symmetric (ABS(date_diff(...))) -- it matches records near each other in time in either direction, not specifically 'after'. A before/after comparison (e.g. complaint counts in the 30 days before vs. after each permit's issued_date) needs different join semantics than the proximity-only join this operation currently supports."

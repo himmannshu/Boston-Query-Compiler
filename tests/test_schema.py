@@ -93,6 +93,31 @@ def test_avg_resolution_days_rejected_for_vision_zero():
         QueryPlan(dataset="vision_zero_crashes", operation="count", metric="avg_resolution_days")
 
 
+def test_avg_valuation_rejected_for_service_requests():
+    with pytest.raises(ValidationError):
+        QueryPlan(dataset="service_requests", operation="count", metric="avg_valuation")
+
+
+def test_avg_valuation_valid_for_building_permits():
+    plan = QueryPlan(dataset="building_permits", operation="count", metric="avg_valuation")
+    assert plan.sufficiency == "answerable"
+
+
+def test_search_requires_building_permits_dataset():
+    with pytest.raises(ValidationError):
+        QueryPlan(dataset="service_requests", operation="search", search_query="accessibility")
+
+
+def test_search_requires_nonempty_query():
+    with pytest.raises(ValidationError):
+        QueryPlan(dataset="building_permits", operation="search", search_query="  ")
+
+
+def test_search_valid_plan():
+    plan = QueryPlan(dataset="building_permits", operation="search", search_query="accessibility ramp", search_limit=5)
+    assert plan.sufficiency == "answerable"
+
+
 def test_cross_dataset_requires_secondary_dataset():
     with pytest.raises(ValidationError):
         QueryPlan(operation="cross_dataset", radius_meters=500, time_window_days=1)

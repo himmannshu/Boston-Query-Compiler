@@ -13,7 +13,11 @@ from collections.abc import Callable
 
 from .schema import DATE_COLUMN, ID_COLUMN, LATLON_COLUMNS, Dataset, Filter, FilterOp, QueryPlan, TimeRange
 
-TABLE: dict[Dataset, str] = {"service_requests": "service_requests", "vision_zero_crashes": "vision_zero_crashes"}
+TABLE: dict[Dataset, str] = {
+    "service_requests": "service_requests",
+    "vision_zero_crashes": "vision_zero_crashes",
+    "building_permits": "building_permits",
+}
 LOOKUP_DEFAULT_LIMIT = 20
 
 _OP_SQL: dict[FilterOp, str] = {
@@ -29,10 +33,12 @@ _OP_SQL: dict[FilterOp, str] = {
 def _metric_sql(metric: str | None) -> str:
     if metric == "avg_resolution_days":
         return "AVG(date_diff('day', open_dt, closed_dt))"
+    if metric == "avg_valuation":
+        return "AVG(declared_valuation)"
     return "COUNT(*)"
 
 
-def _build_where(
+def build_where_clause(
     filters: list[Filter], dataset: Dataset, time_range: TimeRange | None = None, prefix: str = ""
 ) -> tuple[str, dict]:
     clauses: list[str] = []
@@ -67,7 +73,7 @@ def _build_where(
 def build_lookup(plan: QueryPlan) -> tuple[str, dict]:
     table = TABLE[plan.dataset]
     date_col = DATE_COLUMN[plan.dataset]
-    where_sql, params = _build_where(plan.filters, plan.dataset, plan.time_range)
+    where_sql, params = build_where_clause(plan.filters, plan.dataset, plan.time_range)
     params["_limit"] = LOOKUP_DEFAULT_LIMIT
     sql = f"SELECT * FROM {table} WHERE {where_sql} ORDER BY {date_col} DESC LIMIT $_limit"
     return sql, params
@@ -75,7 +81,7 @@ def build_lookup(plan: QueryPlan) -> tuple[str, dict]:
 
 def build_count(plan: QueryPlan) -> tuple[str, dict]:
     table = TABLE[plan.dataset]
-    where_sql, params = _build_where(plan.filters, plan.dataset, plan.time_range)
+    where_sql, params = build_where_clause(plan.filters, plan.dataset, plan.time_range)
     metric_sql = _metric_sql(plan.metric)
     if plan.group_by:
         gb = ", ".join(plan.group_by)
@@ -90,7 +96,7 @@ def build_count(plan: QueryPlan) -> tuple[str, dict]:
 
 def build_rank(plan: QueryPlan) -> tuple[str, dict]:
     table = TABLE[plan.dataset]
-    where_sql, params = _build_where(plan.filters, plan.dataset, plan.time_range)
+    where_sql, params = build_where_clause(plan.filters, plan.dataset, plan.time_range)
     metric_sql = _metric_sql(plan.metric)
     gb = plan.group_by[0]
     direction = "DESC" if plan.rank_direction == "desc" else "ASC"
@@ -105,7 +111,7 @@ def build_rank(plan: QueryPlan) -> tuple[str, dict]:
 def build_trend(plan: QueryPlan) -> tuple[str, dict]:
     table = TABLE[plan.dataset]
     date_col = DATE_COLUMN[plan.dataset]
-    where_sql, params = _build_where(plan.filters, plan.dataset, plan.time_range)
+    where_sql, params = build_where_clause(plan.filters, plan.dataset, plan.time_range)
     metric_sql = _metric_sql(plan.metric)
     grain = plan.time_range.grain
     sql = (
@@ -121,7 +127,7 @@ def build_compare(plan: QueryPlan) -> tuple[str, dict]:
     parts: list[str] = []
     params: dict = {}
     for i, side_filters in enumerate(plan.compare_targets):
-        where_sql, side_params = _build_where(side_filters, plan.dataset, None, prefix=f"s{i}_")
+        where_sql, side_params = build_where_clause(side_filters, plan.dataset, None, prefix=f"s{i}_")
         parts.append(f"SELECT {i} AS side, {metric_sql} AS value FROM {table} WHERE {where_sql}")
         params.update(side_params)
     sql = " UNION ALL ".join(parts) + " ORDER BY side"
@@ -158,8 +164,8 @@ def build_cross_dataset(plan: QueryPlan) -> tuple[str, dict]:
     p_lat, p_lon = LATLON_COLUMNS[plan.dataset]
     s_lat, s_lon = LATLON_COLUMNS[plan.secondary_dataset]
 
-    primary_where, params = _build_where(plan.filters, plan.dataset, plan.time_range, prefix="p_")
-    secondary_where, secondary_params = _build_where(
+    primary_where, params = build_where_clause(plan.filters, plan.dataset, plan.time_range, prefix="p_")
+    secondary_where, secondary_params = build_where_clause(
         plan.secondary_filters, plan.secondary_dataset, None, prefix="s_"
     )
     params.update(secondary_params)
