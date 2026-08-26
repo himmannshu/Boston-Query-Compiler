@@ -1,6 +1,6 @@
-"""Build data/processed/service_requests.parquet from the raw yearly 311 CSVs.
+"""Build data/processed/*.parquet from the raw source CSVs.
 
-See data/schema_notes.md for the confirmed schema this depends on.
+See data/schema_notes.md for the confirmed schemas this depends on.
 """
 
 from pathlib import Path
@@ -51,6 +51,41 @@ def build_service_requests_parquet() -> Path:
     return out_path
 
 
+def build_vision_zero_parquet() -> Path:
+    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = PROCESSED_DIR / "vision_zero_crashes.parquet"
+
+    raw_path = RAW_DIR / "vision_zero_crashes.csv"
+    if not raw_path.exists():
+        raise FileNotFoundError(
+            f"Missing {raw_path}. Download it from "
+            "https://data.boston.gov/dataset/vision-zero-crash-records first."
+        )
+
+    con = duckdb.connect()
+    # dispatch_ts arrives as TIMESTAMPTZ; cast to plain TIMESTAMP (Boston local time) so it's
+    # consistent with service_requests' open_dt/closed_dt and doesn't require pytz downstream.
+    # 2022-2024 only, matching the service_requests window (see data/schema_notes.md).
+    con.execute(f"""
+        COPY (
+            SELECT
+                row_number() OVER (ORDER BY dispatch_ts) AS crash_id,
+                CAST(dispatch_ts AS TIMESTAMP) AS dispatch_ts,
+                mode_type,
+                location_type,
+                street,
+                lat,
+                long
+            FROM read_csv_auto('{raw_path.as_posix()}')
+            WHERE CAST(dispatch_ts AS DATE) BETWEEN '2022-01-01' AND '2024-12-31'
+        ) TO '{out_path.as_posix()}' (FORMAT PARQUET)
+    """)
+    con.close()
+    return out_path
+
+
 if __name__ == "__main__":
     path = build_service_requests_parquet()
+    print(f"Wrote {path}")
+    path = build_vision_zero_parquet()
     print(f"Wrote {path}")

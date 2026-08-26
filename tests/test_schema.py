@@ -15,7 +15,22 @@ def test_valid_answerable_plan():
 
 def test_unknown_filter_field_rejected():
     with pytest.raises(ValidationError):
-        Filter(field="not_a_real_column", op="eq", value="x")
+        QueryPlan(
+            operation="count",
+            metric="count",
+            filters=[Filter(field="not_a_real_column", op="eq", value="x")],
+        )
+
+
+def test_filter_field_from_other_dataset_rejected():
+    # `lat` is a real column, but only on vision_zero_crashes -- not valid for service_requests.
+    with pytest.raises(ValidationError):
+        QueryPlan(
+            dataset="service_requests",
+            operation="count",
+            metric="count",
+            filters=[Filter(field="lat", op="eq", value=42.3)],
+        )
 
 
 def test_unknown_group_by_field_rejected():
@@ -71,3 +86,56 @@ def test_compare_requires_two_targets():
 def test_answerable_plan_requires_operation():
     with pytest.raises(ValidationError):
         QueryPlan(metric="count")
+
+
+def test_avg_resolution_days_rejected_for_vision_zero():
+    with pytest.raises(ValidationError):
+        QueryPlan(dataset="vision_zero_crashes", operation="count", metric="avg_resolution_days")
+
+
+def test_cross_dataset_requires_secondary_dataset():
+    with pytest.raises(ValidationError):
+        QueryPlan(operation="cross_dataset", radius_meters=500, time_window_days=1)
+
+
+def test_cross_dataset_requires_different_datasets():
+    with pytest.raises(ValidationError):
+        QueryPlan(
+            operation="cross_dataset",
+            dataset="service_requests",
+            secondary_dataset="service_requests",
+            radius_meters=500,
+            time_window_days=1,
+        )
+
+
+def test_cross_dataset_requires_radius_and_window():
+    with pytest.raises(ValidationError):
+        QueryPlan(
+            operation="cross_dataset",
+            dataset="service_requests",
+            secondary_dataset="vision_zero_crashes",
+        )
+
+
+def test_cross_dataset_valid_plan():
+    plan = QueryPlan(
+        operation="cross_dataset",
+        dataset="service_requests",
+        secondary_dataset="vision_zero_crashes",
+        radius_meters=500,
+        time_window_days=1,
+    )
+    assert plan.sufficiency == "answerable"
+
+
+def test_cross_dataset_secondary_filter_field_validated():
+    with pytest.raises(ValidationError):
+        QueryPlan(
+            operation="cross_dataset",
+            dataset="service_requests",
+            secondary_dataset="vision_zero_crashes",
+            secondary_filters=[Filter(field="neighborhood", op="eq", value="Dorchester")],
+            radius_meters=500,
+            time_window_days=1,
+        )

@@ -218,8 +218,86 @@
   notes: "Exact-entity lookup by primary key — real ID pulled from the actual downloaded data during schema inspection."
 
 # ---------------------------------------------------------------------------
+# vision_zero_crashes — same operations (count/rank/trend/lookup), second dataset. Note the
+# different column names vs service_requests: dispatch_ts (not open_dt), lat/long (not
+# latitude/longitude), mode_type ("mv"/"ped"/"bike") and location_type ("Street"/"Intersection"/
+# "Other") instead of reason/type. No neighborhood field -- see the abstain example below.
+# ---------------------------------------------------------------------------
+
+- question: "How many pedestrian crashes were reported in 2023?"
+  operation: count
+  dataset: vision_zero_crashes
+  metric: count
+  filters:
+    - {field: mode_type, op: eq, value: "ped"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  notes: "Same count shape as service_requests, different dataset/columns."
+
+- question: "Which location type saw the most crashes in 2023: streets, intersections, or other?"
+  operation: rank
+  dataset: vision_zero_crashes
+  metric: count
+  group_by: [location_type]
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  rank_limit: 1
+  rank_direction: desc
+  notes: "rank on vision_zero_crashes's own categorical field, not shared with service_requests."
+
+- question: "What was the monthly trend of bike crashes in 2023?"
+  operation: trend
+  dataset: vision_zero_crashes
+  metric: count
+  filters:
+    - {field: mode_type, op: eq, value: "bike"}
+  time_range: {start: "2023-01-01", end: "2023-12-31", grain: month}
+  notes: "trend on dispatch_ts instead of open_dt."
+
+- question: "Show me some recent crashes involving pedestrians."
+  operation: lookup
+  dataset: vision_zero_crashes
+  filters:
+    - {field: mode_type, op: eq, value: "ped"}
+  notes: "lookup defaults to ORDER BY dispatch_ts DESC (the dataset-appropriate date column)."
+
+# ---------------------------------------------------------------------------
+# cross_dataset — spatial (lat/lon proximity, meters) + temporal (day window) join between
+# service_requests and vision_zero_crashes. No shared keys between the datasets; `dataset`/
+# `filters` is the primary side, `secondary_dataset`/`secondary_filters` the side being joined
+# against. group_by (when present) groups by PRIMARY-side fields only.
+# ---------------------------------------------------------------------------
+
+- question: "How many pothole complaints in Dorchester in 2023 were within 500 meters and 30 days of a Vision Zero crash?"
+  operation: cross_dataset
+  dataset: service_requests
+  filters:
+    - {field: type, op: eq, value: "Request for Pothole Repair"}
+    - {field: neighborhood, op: eq, value: "Dorchester"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  secondary_dataset: vision_zero_crashes
+  radius_meters: 500
+  time_window_days: 30
+  notes: "Core cross_dataset shape: count of primary (311) rows with >=1 matching secondary (crash) row nearby in space and time. No metric field needed -- cross_dataset's SQL template always counts distinct primary rows."
+
+- question: "Which neighborhoods have noise complaints reported near a Vision Zero crash?"
+  operation: cross_dataset
+  dataset: service_requests
+  filters:
+    - {field: reason, op: eq, value: "Noise Disturbance"}
+  time_range: {start: "2023-01-01", end: "2023-12-31"}
+  group_by: [neighborhood]
+  secondary_dataset: vision_zero_crashes
+  radius_meters: 200
+  time_window_days: 14
+  notes: "cross_dataset with group_by -- groups by the PRIMARY dataset's neighborhood field (service_requests has it, vision_zero_crashes doesn't). Neighborhoods with zero matches are absent from results (EXISTS-filtered join, not a left join with zero-fill)."
+
+# ---------------------------------------------------------------------------
 # abstain — sufficiency check, not a SQL-producing plan
 # ---------------------------------------------------------------------------
+
+- question: "Which neighborhoods have the most Vision Zero crashes?"
+  sufficiency: abstain
+  abstain_reason: "vision_zero_crashes has no neighborhood field (confirmed in schema_notes.md) -- only lat/long. This system's cross-dataset joins are direct lat/lon-proximity + time-window matches between individual records, not neighborhood-boundary polygon assignment, so crashes cannot be grouped by neighborhood without a boundary dataset this build deliberately doesn't include."
+  notes: "A genuine, documented design-scope limitation (not a missing dataset) -- distinguishes this from the 'contractor' abstain example, where the data simply doesn't exist anywhere in scope."
 
 - question: "Why do noise complaints spike in the summer months?"
   sufficiency: abstain
@@ -242,13 +320,9 @@
   notes: "Abstain due to needing data entirely outside this project's scope, not just a different dataset within Boston's portal."
 
 # ---------------------------------------------------------------------------
-# deferred — kept for later builds (Vision Zero / Building Permits / RAG), NOT exercised by this
-# MVP's planner or eval. Documented here so they aren't silently dropped from the original design.
+# deferred — kept for later builds (Building Permits / contextual RAG), NOT exercised by this
+# build's planner or eval. Documented here so they aren't silently dropped from the original design.
 # ---------------------------------------------------------------------------
-
-- question: "Which neighborhoods have high traffic complaints but relatively few crashes?"
-  status: deferred
-  reason: "Needs Vision Zero (cross_dataset operation) — 311-only MVP has no crash data."
 
 - question: "Did 311 complaints near a construction site increase after a building permit was issued nearby?"
   status: deferred

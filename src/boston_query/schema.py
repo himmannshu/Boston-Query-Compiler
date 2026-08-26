@@ -9,28 +9,53 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, model_validator
 
-# Source of truth: data/schema_notes.md, confirmed against the actual downloaded 311 CSVs.
-# Columns kept in data/processed/service_requests.parquet by data_prep.py.
-KNOWN_COLUMNS: frozenset[str] = frozenset(
-    {
-        "case_enquiry_id",
-        "open_dt",
-        "closed_dt",
-        "case_status",
-        "on_time",
-        "subject",
-        "reason",
-        "type",
-        "neighborhood",
-        "location",
-        "latitude",
-        "longitude",
-    }
-)
+Dataset = Literal["service_requests", "vision_zero_crashes"]
 
-Operation = Literal["lookup", "count", "rank", "compare", "trend"]
+# Source of truth: data/schema_notes.md, confirmed against the actual downloaded source CSVs.
+# Columns kept in data/processed/*.parquet by data_prep.py. Keyed per dataset because the two
+# tables do NOT share column names for the same concept (e.g. latitude/longitude vs lat/long,
+# open_dt vs dispatch_ts) -- see schema_notes.md's cross-dataset mismatch table.
+KNOWN_COLUMNS: dict[Dataset, frozenset[str]] = {
+    "service_requests": frozenset(
+        {
+            "case_enquiry_id",
+            "open_dt",
+            "closed_dt",
+            "case_status",
+            "on_time",
+            "subject",
+            "reason",
+            "type",
+            "neighborhood",
+            "location",
+            "latitude",
+            "longitude",
+        }
+    ),
+    "vision_zero_crashes": frozenset(
+        {
+            "crash_id",
+            "dispatch_ts",
+            "mode_type",
+            "location_type",
+            "street",
+            "lat",
+            "long",
+        }
+    ),
+}
+
+# Dataset-specific column roles the SQL template layer needs (see sql_templates.py).
+DATE_COLUMN: dict[Dataset, str] = {"service_requests": "open_dt", "vision_zero_crashes": "dispatch_ts"}
+LATLON_COLUMNS: dict[Dataset, tuple[str, str]] = {
+    "service_requests": ("latitude", "longitude"),
+    "vision_zero_crashes": ("lat", "long"),
+}
+ID_COLUMN: dict[Dataset, str] = {"service_requests": "case_enquiry_id", "vision_zero_crashes": "crash_id"}
+
+Operation = Literal["lookup", "count", "rank", "compare", "trend", "cross_dataset"]
 Metric = Literal["count", "avg_resolution_days"]
 Grain = Literal["day", "week", "month", "year"]
 
@@ -51,13 +76,6 @@ class Filter(BaseModel):
     op: FilterOp
     value: str | int | float | list[str]
 
-    @field_validator("field")
-    @classmethod
-    def field_is_known(cls, v: str) -> str:
-        if v not in KNOWN_COLUMNS:
-            raise ValueError(f"Unknown field {v!r}; must be one of {sorted(KNOWN_COLUMNS)}")
-        return v
-
     @model_validator(mode="after")
     def in_requires_list(self) -> "Filter":
         if self.op == FilterOp.IN and not isinstance(self.value, list):
@@ -65,6 +83,12 @@ class Filter(BaseModel):
         if self.op != FilterOp.IN and isinstance(self.value, list):
             raise ValueError(f"op {self.op!r} does not accept a list value")
         return self
+
+
+def _check_fields_known(fields: list[str], dataset: Dataset, label: str) -> None:
+    unknown = [f for f in fields if f not in KNOWN_COLUMNS[dataset]]
+    if unknown:
+        raise ValueError(f"Unknown {label} field(s) {unknown} for dataset {dataset!r}; must be in {sorted(KNOWN_COLUMNS[dataset])}")
 
 
 class TimeRange(BaseModel):
@@ -75,7 +99,7 @@ class TimeRange(BaseModel):
 
 class QueryPlan(BaseModel):
     operation: Operation | None = None
-    dataset: Literal["service_requests"] = "service_requests"
+    dataset: Dataset = "service_requests"
     metric: Metric | None = None
     filters: list[Filter] = []
     group_by: list[str] = []
@@ -83,16 +107,16 @@ class QueryPlan(BaseModel):
     rank_limit: int | None = None
     rank_direction: Literal["asc", "desc"] | None = None
     compare_targets: list[list[Filter]] | None = None
+
+    # cross_dataset only: a proximity (lat/lon distance + time window) join from `dataset`/
+    # `filters` (the primary side) to `secondary_dataset`/`secondary_filters` (the other side).
+    secondary_dataset: Dataset | None = None
+    secondary_filters: list[Filter] = []
+    radius_meters: float | None = None
+    time_window_days: float | None = None
+
     sufficiency: Literal["answerable", "abstain"] = "answerable"
     abstain_reason: str | None = None
-
-    @field_validator("group_by")
-    @classmethod
-    def group_by_is_known(cls, v: list[str]) -> list[str]:
-        unknown = [f for f in v if f not in KNOWN_COLUMNS]
-        if unknown:
-            raise ValueError(f"Unknown group_by field(s) {unknown}; must be in {sorted(KNOWN_COLUMNS)}")
-        return v
 
     @model_validator(mode="after")
     def check_consistency(self) -> "QueryPlan":
@@ -104,7 +128,14 @@ class QueryPlan(BaseModel):
         # answerable plans must actually be executable
         if self.operation is None:
             raise ValueError("operation is required when sufficiency == 'answerable'")
-        if self.operation not in ("compare", "lookup") and self.metric is None:
+
+        _check_fields_known([f.field for f in self.filters], self.dataset, "filters")
+        _check_fields_known(self.group_by, self.dataset, "group_by")
+
+        if self.metric == "avg_resolution_days" and self.dataset != "service_requests":
+            raise ValueError("avg_resolution_days is only meaningful for service_requests (needs open_dt/closed_dt)")
+
+        if self.operation not in ("compare", "lookup", "cross_dataset") and self.metric is None:
             raise ValueError(f"metric is required for operation {self.operation!r}")
         if self.operation == "rank" and not self.group_by:
             raise ValueError("rank requires at least one group_by field")
@@ -117,4 +148,18 @@ class QueryPlan(BaseModel):
                 raise ValueError("compare requires at least 2 compare_targets")
             if self.metric is None:
                 raise ValueError("compare requires a metric")
+            for side in self.compare_targets:
+                _check_fields_known([f.field for f in side], self.dataset, "compare_targets")
+        if self.operation == "cross_dataset":
+            if self.secondary_dataset is None:
+                raise ValueError("cross_dataset requires secondary_dataset")
+            if self.secondary_dataset == self.dataset:
+                raise ValueError("cross_dataset requires dataset and secondary_dataset to differ")
+            if self.radius_meters is None or self.radius_meters <= 0:
+                raise ValueError("cross_dataset requires a positive radius_meters")
+            if self.time_window_days is None or self.time_window_days < 0:
+                raise ValueError("cross_dataset requires a non-negative time_window_days")
+            _check_fields_known(
+                [f.field for f in self.secondary_filters], self.secondary_dataset, "secondary_filters"
+            )
         return self

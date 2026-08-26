@@ -121,3 +121,72 @@ inferring a `reason` value purely from how closely its name matches the question
 - Cast is already correct from `read_csv_auto` (`open_dt`/`closed_dt` as TIMESTAMP, `latitude`/
   `longitude` as DOUBLE) — no manual casting required.
 - Write to `data/processed/service_requests.parquet`.
+
+---
+
+# Vision Zero Crash Records — Confirmed Schema (2022–2024)
+
+Source: Analyze Boston CKAN API, dataset `vision-zero-crash-records`
+(https://data.boston.gov/dataset/vision-zero-crash-records) — found via
+`https://data.boston.gov/api/3/action/package_search?q=vision+zero`, one CSV resource (not
+year-split like 311). "Contains records of the date, time, location, and type of crash for
+incidents requiring public safety response which may involve injuries or fatalities... compiled
+... from the City's Computer-Aided Dispatch (911) system." Note there is a *separate*
+`vision-zero-fatality-records` dataset with severity/fatality detail — not used here; this crash
+dataset alone has no injury/fatality/severity field.
+
+Downloaded: `data/raw/vision_zero_crashes.csv` (44,344 rows, full history 2015–2026). Filtered to
+**2022-01-01 through 2024-12-31 at data_prep time** (10,293 rows) to match the `service_requests`
+window.
+
+## Columns (from `DESCRIBE`, DuckDB's `read_csv_auto`)
+
+| column | type | notes |
+|---|---|---|
+| `dispatch_ts` | TIMESTAMP WITH TIME ZONE (source) | **Cast to plain TIMESTAMP in data_prep** — this avoids needing the `pytz` package downstream and keeps it directly comparable to `service_requests.open_dt` for cross-dataset time-window joins. |
+| `mode_type` | VARCHAR | exactly 3 values: `mv` (33,456 full-history), `ped` (6,900), `bike` (3,988) — motor vehicle / pedestrian / bicycle involved. 0% null. |
+| `location_type` | VARCHAR | `Street` (21,180), `Intersection` (20,502), `Other` (2,662). |
+| `street` | VARCHAR | free text, **52% null** — populated mainly for `location_type = 'Street'` rows, null for most `Intersection` rows (which use `xstreet1`/`xstreet2` instead, dropped in the MVP+Phase2 processed table). |
+| `xstreet1` / `xstreet2` | VARCHAR | cross streets for intersection-type crashes — dropped, not used. |
+| `x_cord` / `y_cord` | DOUBLE | Massachusetts State Plane coordinates — dropped, `lat`/`long` used instead. |
+| `lat` / `long` | DOUBLE | **0% null** (unlike `service_requests.latitude`/`longitude`, this dataset has no missing coordinates). Note the column is `long`, not `longitude` — different name than `service_requests`. |
+
+No `neighborhood` field and no stable row ID in the source — `data_prep.py` assigns a synthetic
+`crash_id` (`row_number() OVER (ORDER BY dispatch_ts)`) so cross-dataset queries have something to
+count/dedupe on, mirroring `service_requests.case_enquiry_id`.
+
+## Cross-dataset column-name mismatches (important for the QueryPlan/planner)
+
+The two processed tables do **not** share column names for the same concept — this is why
+`schema.py`'s `KNOWN_COLUMNS` and `sql_templates.py`'s table metadata are keyed per-dataset, not a
+single shared whitelist:
+
+| concept | `service_requests` | `vision_zero_crashes` |
+|---|---|---|
+| primary key | `case_enquiry_id` | `crash_id` (synthetic) |
+| timestamp | `open_dt` | `dispatch_ts` |
+| latitude | `latitude` | `lat` |
+| longitude | `longitude` | `long` |
+| neighborhood | `neighborhood` | *(none — no neighborhood field in this dataset, by design decision this MVP does not add a boundary-polygon dataset to derive one; cross-dataset joins are lat/lon-proximity + time-window only, not neighborhood-aggregated)* |
+
+## Cross-dataset join performance — bounding-box pre-filter required
+
+`cross_dataset` (in `sql_templates.py`'s `build_cross_dataset`) is a correlated `EXISTS` subquery
+computing a haversine distance per candidate pair, no spatial extension/index (deliberate choice,
+see CLAUDE.md). **Measured:** an unfiltered cross_dataset query (~300k `service_requests` rows x
+~10k `vision_zero_crashes` rows in the 2023 window) took **17+ minutes** with only the raw
+haversine check. Adding a cheap lat/lon bounding-box range filter *before* the trig math (pruning
+candidates so haversine only runs on pairs that are already plausibly close) brought the same
+query down to **8.86 seconds** — real questions are additionally always further filtered (by
+neighborhood/type/date), which is faster still (a realistic filtered cross_dataset query runs in
+~0.06s). The box uses `cos(43°)` rather than Boston's actual ~42.3° latitude specifically to stay
+a conservative superset (never excludes a true match, may include a few extra haversine checks at
+the margin) — see the `_METERS_PER_DEGREE_LON_AT_BOSTON_LATITUDE` comment in `sql_templates.py`.
+
+## Normalization applied in `data_prep.py`
+
+- Filter to `dispatch_ts` between 2022-01-01 and 2024-12-31.
+- Cast `dispatch_ts` from TIMESTAMPTZ to plain TIMESTAMP.
+- Assign synthetic `crash_id` via `row_number()`.
+- Drop `xstreet1`, `xstreet2`, `x_cord`, `y_cord` (not used).
+- Write to `data/processed/vision_zero_crashes.parquet`.

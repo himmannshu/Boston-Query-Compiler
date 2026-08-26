@@ -4,16 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-The hackathon has passed; this is now being built as a personal/learning project, scoped down to
-an MVP before the full vision below: **311 Service Requests only, SQL path only** (no RAG, no
-Vision Zero, no Building Permits yet), **CLI only** (no web frontend), and **Groq's free API tier**
-for the planner/synthesizer LLM calls (no API spend, no local LLM inference — the laptop this is
-built on can't run local inference well, though local embeddings would be fine CPU-wise whenever
-the RAG phase starts). Conflict detection is dropped for now — it only makes sense once a second
-source or free-text dataset exists to disagree with 311. See
-`.claude/plans/` history or ask for the current build plan for full MVP scope and milestones.
-The rest of this document describes the **full, longer-term vision** — treat 311-only/SQL-only/
-CLI-only as the current reality until this note says otherwise.
+The hackathon has passed; this is now being built as a personal/learning project, scoped down from
+the full vision below. Current reality: **311 Service Requests + Vision Zero Crash Records, SQL
+path only** (no Building Permits, no contextual RAG yet), **CLI only** (no web frontend), and
+**Groq's free API tier** for the planner/synthesizer LLM calls (no API spend, no local LLM
+inference — the laptop this is built on can't run local inference well, though local embeddings
+would be fine CPU-wise whenever the RAG phase starts). Conflict detection is dropped for now — it
+only makes sense once a free-text dataset exists to disagree with a structured one. Cross-dataset
+joins are direct lat/lon-proximity + time-window matches between individual records (haversine
+distance in SQL, no GIS extension) — there is deliberately no neighborhood-boundary polygon
+dataset, so Vision Zero crashes cannot be aggregated by neighborhood (only service_requests can).
+See `.claude/plans/` history or ask for the current build plan for full scope and milestones. The
+rest of this document describes the **full, longer-term vision** — treat the above as the current
+reality until this note says otherwise.
 
 ### Setup / commands
 
@@ -25,7 +28,8 @@ pip install -e ".[dev]"
 curl -sL -o data/raw/311_2022.csv "https://data.boston.gov/dataset/8048697b-ad64-4bfc-b090-ee00169f2323/resource/81a7b022-f8fc-4da5-80e4-b160058ca207/download/lagan_311_open_data_2022_rvsd.csv"
 curl -sL -o data/raw/311_2023.csv "https://data.boston.gov/dataset/8048697b-ad64-4bfc-b090-ee00169f2323/resource/e6013a93-1321-4f2a-bf91-8d8a02f1e62f/download/lagan_311_open_data_2023_rvsd.csv"
 curl -sL -o data/raw/311_2024.csv "https://data.boston.gov/dataset/8048697b-ad64-4bfc-b090-ee00169f2323/resource/dff4d804-5031-443a-8409-8344efd0e5c8/download/lagan_311_open_data_2024_rvsd.csv"
-python3 -m boston_query.data_prep   # builds data/processed/service_requests.parquet
+curl -sL -o data/raw/vision_zero_crashes.csv "https://data.boston.gov/dataset/7b29c1b2-7ec2-4023-8292-c24f5d8f0905/resource/e4bfe397-6bfc-49c5-9367-c879fac7401d/download/tmpo50ge3my.csv"
+python3 -m boston_query.data_prep   # builds data/processed/{service_requests,vision_zero_crashes}.parquet
 
 cp .env.example .env   # then fill in GROQ_API_KEY (free tier: https://console.groq.com)
 
@@ -34,18 +38,31 @@ pytest -m llm           # planner accuracy eval against examples/questions.yaml,
 boston-query "how many potholes were reported in Dorchester in 2023?"
 ```
 
-### MVP status: complete (M1–M7)
+### Status: 311 MVP complete, Vision Zero + cross_dataset complete
 
-All milestones from the build plan are done and verified against the real 2022–2024 dataset
-(887,478 rows): data acquisition/schema inspection, the 21-question example set, the QueryPlan
-schema + SQL template layer (31 offline tests passing), the Groq planner, the synthesizer with a
-numeric-fidelity guard, and the CLI (`boston-query "..."`, plus `--plan-file`/`--json`/`--model`).
+**311-only MVP (M1–M7)**: data acquisition/schema inspection, hand-worked example questions, the
+QueryPlan schema + SQL template layer, the Groq planner, the synthesizer with a numeric-fidelity
+guard, and the CLI (`boston-query "..."`, plus `--plan-file`/`--json`/`--model`) — all done and
+verified against the real 2022–2024 dataset (887,478 rows).
 
-**M7 eval baseline** (`pytest -m llm`, live Groq calls against `examples/questions.yaml`):
-**21/21 (100%) planner operation-match accuracy** — every answerable question got the right
-`operation`, and every abstain example correctly triggered `sufficiency: abstain` (including the
-causal "why" question and the "needs data we don't have" questions). Spot-checked synthesizer
-output for `count`/`rank`/`trend`/`compare` — numbers matched evidence exactly in all cases.
+**Phase 2 (Vision Zero + cross_dataset)**: added the Vision Zero Crash Records dataset
+(10,293 rows, 2022–2024) as a second, independently-schemaed dataset (different column names for
+every shared concept — `open_dt` vs `dispatch_ts`, `latitude`/`longitude` vs `lat`/`long`, no
+`neighborhood` field at all — see `data/schema_notes.md`'s cross-dataset mismatch table). Extended
+`schema.py`/`sql_templates.py` to be dataset-aware (per-dataset column whitelists, date/lat-lon/ID
+column lookups) and added the `cross_dataset` operation: a lat/lon-proximity (haversine, computed
+in SQL, no GIS extension) + time-window join between individual records. Added a bounding-box
+pre-filter after measuring the naive join take **17+ minutes** unfiltered — down to **8.86s**
+unfiltered / **~0.06s** realistically filtered (see schema_notes.md's performance section).
+`examples/questions.yaml` now has 23 answerable + 5 abstain questions (was 17+4), including a new
+abstain case for "neighborhoods with the most crashes" — a genuine, documented scope limitation
+(no neighborhood-boundary dataset), not a missing-data or not-yet-built case.
+
+**Live eval baseline** (`pytest -m llm`, real Groq calls against the full `examples/questions.yaml`):
+**28/28 (100%) planner operation-match accuracy**, re-confirmed after adding Phase 2 — every
+answerable question (both datasets, including cross_dataset) got the right `operation`, every
+abstain example correctly triggered `sufficiency: abstain`. Offline test suite: 47 tests, zero
+network/LLM calls.
 
 Current model defaults (`src/boston_query/config.py`): planner = `openai/gpt-oss-120b` (Groq's
 free tier no longer serves Llama 3.3 70B as of this check — confirmed live via
@@ -54,8 +71,8 @@ on Groq), synthesizer = `openai/gpt-oss-20b`. Override either via `--model` or t
 `BOSTON_QUERY_PLANNER_MODEL`/`BOSTON_QUERY_SYNTHESIZER_MODEL` env vars.
 
 Not yet built (deferred, tracked in `examples/questions.yaml`'s `deferred` entries and the rest of
-this document): Vision Zero, Building Permits, contextual RAG, cross-dataset joins, conflict
-detection, the 3-way RAG-comparison benchmark.
+this document): Building Permits, contextual RAG, conflict detection, the 3-way RAG-comparison
+benchmark.
 
 Confirmed schema for the 311 CSVs (columns, types, categorical value sets, known
 `neighborhood`-field taxonomy inconsistencies) is documented in `data/schema_notes.md` — don't

@@ -11,10 +11,14 @@ from pathlib import Path
 
 import duckdb
 
-from .schema import QueryPlan
+from .schema import Dataset, QueryPlan
 from .sql_templates import TABLE, build_sql
 
-DEFAULT_PARQUET_PATH = Path(__file__).resolve().parents[2] / "data" / "processed" / "service_requests.parquet"
+PROCESSED_DIR = Path(__file__).resolve().parents[2] / "data" / "processed"
+DEFAULT_PARQUET_PATHS: dict[Dataset, Path] = {
+    "service_requests": PROCESSED_DIR / "service_requests.parquet",
+    "vision_zero_crashes": PROCESSED_DIR / "vision_zero_crashes.parquet",
+}
 
 
 @dataclass
@@ -28,13 +32,14 @@ class Evidence:
         return [dict(zip(self.columns, row, strict=True)) for row in self.rows]
 
 
-def connect(parquet_path: Path = DEFAULT_PARQUET_PATH) -> duckdb.DuckDBPyConnection:
-    if not parquet_path.exists():
-        raise FileNotFoundError(
-            f"{parquet_path} not found. Run `python -m boston_query.data_prep` first."
-        )
+def connect(parquet_paths: dict[Dataset, Path] = DEFAULT_PARQUET_PATHS) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
-    con.execute(f"CREATE VIEW {TABLE} AS SELECT * FROM '{parquet_path.as_posix()}'")
+    for dataset, path in parquet_paths.items():
+        if not path.exists():
+            raise FileNotFoundError(
+                f"{path} not found. Run `python -m boston_query.data_prep` first."
+            )
+        con.execute(f"CREATE VIEW {TABLE[dataset]} AS SELECT * FROM '{path.as_posix()}'")
     return con
 
 
