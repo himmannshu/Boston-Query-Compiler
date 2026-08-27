@@ -18,6 +18,7 @@ import yaml
 from groq import Groq
 
 from . import config
+from .groq_utils import call_with_retry
 from .schema import DATE_COLUMN, KNOWN_COLUMNS, LATLON_COLUMNS, QueryPlan
 
 EXAMPLES_PATH = Path(__file__).resolve().parents[2] / "examples" / "questions.yaml"
@@ -197,7 +198,8 @@ def plan_question(question: str, model: str | None = None, client: Groq | None =
 
     last_error: Exception | None = None
     for _ in range(2):
-        response = client.chat.completions.create(
+        response = call_with_retry(
+            client.chat.completions.create,
             model=model or config.PLANNER_MODEL,
             messages=messages,
             response_format={"type": "json_object"},

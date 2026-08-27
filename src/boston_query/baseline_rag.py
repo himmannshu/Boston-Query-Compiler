@@ -18,6 +18,7 @@ instead of row-by-row executemany.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import duckdb
@@ -25,10 +26,20 @@ import pyarrow as pa
 
 from . import config
 from .executor import DEFAULT_PARQUET_PATHS
+from .groq_utils import call_with_retry
 from .retrieval import CROSS_ENCODER_MODEL_NAME, EMBEDDING_DIM, EMBEDDING_MODEL_NAME, RRF_K
 
 PROCESSED_DIR = Path(__file__).resolve().parents[2] / "data" / "processed"
 DEFAULT_BASELINE_INDEX_DB = PROCESSED_DIR / "baseline_rag_index.duckdb"
+
+# Separate model/quota from both the compiler's synthesizer (gpt-oss-20b) and the benchmark
+# judge (gpt-oss-120b) -- the two baselines' answer generation is a heavy consumer (called once
+# per system per question), and sharing a pool with either of those routinely exhausted Groq's
+# free-tier daily quota mid-benchmark-run. Emits inline <think>...</think> reasoning in its
+# content (unlike gpt-oss, which separates reasoning into its own field), stripped in
+# answer_via_retrieval below.
+BASELINE_ANSWER_MODEL = "qwen/qwen3.6-27b"
+_THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 EMBED_BATCH_SIZE = 256
 DENSE_TOP_K = 20
@@ -255,12 +266,14 @@ def answer_via_retrieval(question: str, retrieved: list[dict], model: str | None
         {"role": "system", "content": ANSWER_SYSTEM_PROMPT.format(n=len(retrieved))},
         {"role": "user", "content": f"Question: {question}\n\nRetrieved records:\n{records_block}"},
     ]
-    response = client.chat.completions.create(
-        model=model or config.SYNTHESIZER_MODEL,
+    response = call_with_retry(
+        client.chat.completions.create,
+        model=model or BASELINE_ANSWER_MODEL,
         messages=messages,
         temperature=0,
     )
-    return response.choices[0].message.content
+    content = response.choices[0].message.content
+    return _THINK_TAG_PATTERN.sub("", content).strip()
 
 
 if __name__ == "__main__":

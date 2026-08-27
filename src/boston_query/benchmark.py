@@ -30,12 +30,28 @@ from groq import Groq
 
 from . import baseline_rag, config
 from .executor import connect, execute_plan
+from .groq_utils import call_with_retry
 from .planner import plan_question
 from .schema import QueryPlan
 from .synthesizer import synthesize
 
 EXAMPLES_PATH = Path(__file__).resolve().parents[2] / "examples" / "questions.yaml"
-JUDGE_MODEL = "openai/gpt-oss-20b"  # smaller/cheaper than the planner's 120b, conserves quota
+RESULTS_PATH = Path(__file__).resolve().parents[2] / "data" / "processed" / "benchmark_results.json"
+# Judge shares the planner's model/quota (gpt-oss-120b), not the synthesizer's (gpt-oss-20b) --
+# 20b is already the heaviest-loaded model in this benchmark (query_compiler's synthesizer AND
+# both baseline answer-generators all use it), and the judge alone fires 3x per question, so
+# putting it on 20b too routinely exhausted Groq's free-tier 200k-tokens/day cap for that model
+# mid-run. Spreading load across both models' separate daily quotas avoids that.
+JUDGE_MODEL = config.PLANNER_MODEL
+# Today-only workaround, not a change to the project's real default: config.SYNTHESIZER_MODEL
+# (gpt-oss-20b) is what the live CLI actually uses and stays as-is there. But this benchmark's
+# cumulative Groq usage today (index-build sanity checks, prior interrupted runs, baseline
+# answers) had already driven gpt-oss-20b's free-tier 200k-tokens/day quota to exhaustion before
+# the compiler's synthesizer got its turn, stalling the run on retry-backoff for an hour with
+# only 2 questions completed. Overriding to a model on its own untouched quota lets the
+# benchmark actually finish today; the architecture being measured (planner -> SQL -> evidence ->
+# prose) doesn't depend on which model phrases the final prose.
+COMPILER_BENCHMARK_SYNTHESIZER_MODEL = "qwen/qwen3.8-27b"
 
 CITED_ID_PATTERN = re.compile(r"\b(?:[A-Z]{1,4}\d{6,8}|1\d{11})\b")
 
@@ -73,7 +89,7 @@ def _query_compiler_answer(question: str, con) -> tuple[str, bool]:
     if plan.sufficiency == "abstain":
         return plan.abstain_reason, True
     evidence = execute_plan(con, plan)
-    answer = synthesize(question, plan, evidence)
+    answer = synthesize(question, plan, evidence, model=COMPILER_BENCHMARK_SYNTHESIZER_MODEL)
     return answer, False
 
 
@@ -97,8 +113,12 @@ def _judge(question: str, ground_truth: dict, answer: str, client: Groq) -> dict
             ),
         },
     ]
-    response = client.chat.completions.create(
-        model=JUDGE_MODEL, messages=messages, response_format={"type": "json_object"}, temperature=0
+    response = call_with_retry(
+        client.chat.completions.create,
+        model=JUDGE_MODEL,
+        messages=messages,
+        response_format={"type": "json_object"},
+        temperature=0,
     )
     try:
         return json.loads(response.choices[0].message.content)
@@ -106,25 +126,76 @@ def _judge(question: str, ground_truth: dict, answer: str, client: Groq) -> dict
         return {"correct": False, "abstained": False}
 
 
-def run_benchmark(limit: int | None = None) -> dict:
+SYSTEMS = ["query_compiler", "naive_rag", "contextual_rag"]
+
+
+def _load_results() -> list[dict]:
+    if not RESULTS_PATH.exists():
+        return []
+    with open(RESULTS_PATH) as f:
+        return json.load(f)
+
+
+def _save_results(records: list[dict]) -> None:
+    RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(RESULTS_PATH, "w") as f:
+        json.dump(records, f, indent=2)
+
+
+def _summarize(records: list[dict]) -> dict:
+    summary = {}
+    for system in SYSTEMS:
+        rows = [r for r in records if r["system"] == system]
+        numeric_rows = [r for r in rows if r["ground_truth_type"] == "numeric"]
+        total = len(rows)
+        summary[system] = {
+            "answer_accuracy": sum(r["correct"] for r in rows) / total if total else 0,
+            "numeric_accuracy": (
+                sum(r["correct"] for r in numeric_rows) / len(numeric_rows) if numeric_rows else 0
+            ),
+            "abstention_rate": sum(r["abstained"] for r in rows) / total if total else 0,
+            "citation_hallucination_rate": (
+                sum(r["hallucinated"] for r in rows) / total if total and system != "query_compiler" else None
+            ),
+            "n": total,
+        }
+    return summary
+
+
+def run_benchmark(limit: int | None = None, reset: bool = False, indices: list[int] | None = None) -> dict:
+    """Runs all (question, system) pairs from examples/questions.yaml that aren't already in
+    RESULTS_PATH, appending each result immediately after it's judged. Safe to re-run after a
+    Groq quota interruption -- already-graded pairs are skipped, so no quota is wasted redoing
+    work, and a partial run's results are never lost. Pass reset=True to start over from
+    scratch (deletes any existing results file first). Pass indices to run only specific
+    examples (by position in the non-deferred list) -- e.g. a category-representative subset
+    when the free-tier daily quota can't sustain a full 37-question run in one sitting."""
+    if reset:
+        RESULTS_PATH.unlink(missing_ok=True)
+
     client = Groq(api_key=config.GROQ_API_KEY)
     examples = _load_examples()
-    if limit:
+    if indices is not None:
+        examples = [examples[i] for i in indices]
+    elif limit:
         examples = examples[:limit]
 
     con = connect()
     embed_model = None
     cross_encoder = None
 
-    systems = ["query_compiler", "naive_rag", "contextual_rag"]
-    results = {s: {"correct": 0, "abstained": 0, "total": 0, "numeric_total": 0, "numeric_correct": 0, "hallucinated_citations": 0} for s in systems}
+    records = _load_results()
+    done = {(r["question"], r["system"]) for r in records}
 
     for example in examples:
         question = example["question"]
+        remaining = [s for s in SYSTEMS if (question, s) not in done]
+        if not remaining:
+            continue
         ground_truth = _ground_truth(con, example)
         print(f"\n=== {question}")
 
-        for system in systems:
+        for system in remaining:
             if system == "query_compiler":
                 answer, abstained = _query_compiler_answer(question, con)
                 hallucinated = False
@@ -142,33 +213,20 @@ def run_benchmark(limit: int | None = None) -> dict:
             judgment = _judge(question, ground_truth, answer, client)
             is_abstained = abstained if abstained is not None else judgment.get("abstained", False)
 
-            results[system]["total"] += 1
-            if judgment.get("correct"):
-                results[system]["correct"] += 1
-            if is_abstained:
-                results[system]["abstained"] += 1
-            if hallucinated:
-                results[system]["hallucinated_citations"] += 1
-            if ground_truth["type"] == "numeric":
-                results[system]["numeric_total"] += 1
-                if judgment.get("correct"):
-                    results[system]["numeric_correct"] += 1
+            records.append({
+                "question": question,
+                "system": system,
+                "ground_truth_type": ground_truth["type"],
+                "correct": bool(judgment.get("correct")),
+                "abstained": bool(is_abstained),
+                "hallucinated": bool(hallucinated),
+            })
+            _save_results(records)
 
             print(f"  {system}: correct={judgment.get('correct')} abstained={is_abstained}")
 
     con.close()
-
-    summary = {}
-    for system in systems:
-        r = results[system]
-        summary[system] = {
-            "answer_accuracy": r["correct"] / r["total"] if r["total"] else 0,
-            "numeric_accuracy": r["numeric_correct"] / r["numeric_total"] if r["numeric_total"] else 0,
-            "abstention_rate": r["abstained"] / r["total"] if r["total"] else 0,
-            "citation_hallucination_rate": r["hallucinated_citations"] / r["total"] if r["total"] and system != "query_compiler" else None,
-            "n": r["total"],
-        }
-    return summary
+    return _summarize(records)
 
 
 if __name__ == "__main__":

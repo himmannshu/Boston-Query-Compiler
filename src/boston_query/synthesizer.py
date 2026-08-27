@@ -11,6 +11,7 @@ from groq import Groq
 
 from . import config
 from .executor import Evidence
+from .groq_utils import call_with_retry
 from .schema import QueryPlan
 
 SYSTEM_PROMPT = """You answer questions about Boston city data (311 service requests, Vision Zero
@@ -37,6 +38,14 @@ def _client() -> Groq:
             "from https://console.groq.com."
         )
     return Groq(api_key=config.GROQ_API_KEY)
+
+
+# Some models (e.g. Qwen, used as an alternate synthesizer model when Groq's default gpt-oss
+# quota is exhausted) emit inline <think>...</think> reasoning in the content, unlike gpt-oss
+# which separates reasoning into its own response field. Left in, scratch-work numbers inside a
+# <think> block could trip the fidelity guard below on numbers that never appear in the actual
+# answer.
+_THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 def _numeric_tokens(text: str) -> set[str]:
@@ -92,12 +101,13 @@ def synthesize(
     ]
 
     for _ in range(2):
-        response = client.chat.completions.create(
+        response = call_with_retry(
+            client.chat.completions.create,
             model=model or config.SYNTHESIZER_MODEL,
             messages=messages,
             temperature=0,
         )
-        answer = response.choices[0].message.content
+        answer = _THINK_TAG_PATTERN.sub("", response.choices[0].message.content).strip()
         if numeric_fidelity_ok(answer, evidence, context=context):
             return answer
         messages.append({"role": "assistant", "content": answer})
