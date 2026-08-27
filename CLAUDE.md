@@ -12,8 +12,9 @@ pipeline (BM25 + local embeddings + RRF + reranker) over Building Permits' free 
 (no web frontend), and **Groq's free API tier** for the planner/synthesizer LLM calls plus
 **local, zero-cost sentence-transformers models** for retrieval (no API spend anywhere, no local
 LLM *generation* — the laptop this is built on can't run that well, but local embedding/reranking
-models are lightweight enough to run fine). Conflict detection and the 3-way RAG-comparison
-evaluation benchmark are still not built (see below). Cross-dataset joins are direct lat/lon-
+models are lightweight enough to run fine). The 3-way RAG-comparison evaluation benchmark is now
+built and has real (subset) results — see Phase 4 below. Conflict detection is still not built.
+Cross-dataset joins are direct lat/lon-
 proximity + time-window matches between individual records (haversine distance in SQL, no GIS
 extension) — there is deliberately no neighborhood-boundary polygon dataset, so Vision Zero
 crashes cannot be aggregated by neighborhood (only service_requests/building_permits can, and each
@@ -43,9 +44,12 @@ pytest                 # fast tests, no Groq calls (local retrieval models run, 
 pytest -m llm           # planner accuracy eval against examples/questions.yaml, needs GROQ_API_KEY
 boston-query "how many potholes were reported in Dorchester in 2023?"
 boston-query "find building permits involving accessibility upgrades"
+
+python3 -m boston_query.baseline_rag   # builds data/processed/baseline_rag_index.duckdb (~5.4GB, ~2M row-encodes; a few hours on an 8GB machine)
+python3 -m boston_query.benchmark      # 3-way eval (query_compiler vs naive_rag vs contextual_rag), checkpointed + resumable
 ```
 
-### Status: 311 + Vision Zero + Building Permits + contextual RAG all complete
+### Status: 311 + Vision Zero + Building Permits + contextual RAG + evaluation benchmark all complete
 
 **311-only MVP (M1–M7)**: data acquisition/schema inspection, hand-worked example questions, the
 QueryPlan schema + SQL template layer, the Groq planner, the synthesizer with a numeric-fidelity
@@ -80,6 +84,56 @@ broke `lookup`/`search`-type answers before the fix. Also fixed a Rich console b
 LLM-generated text containing `[...]` (e.g. the fidelity guard's fallback JSON) was being
 parsed as (invalid) markup and rendered as nothing.
 
+**Phase 4 (3-way evaluation benchmark)**: added `baseline_rag.py` (full-corpus naive dense RAG and
+contextual hybrid RAG baselines, generalizing `retrieval.py`'s BM25+dense+RRF+rerank pipeline from
+Building Permits' comments field to all three datasets, ~1.01M rows total in
+`data/processed/baseline_rag_index.duckdb`, ~5.4GB) and `benchmark.py` (LLM-judged 3-way
+comparison: `query_compiler` vs. `naive_rag` vs. `contextual_rag` over `examples/questions.yaml`).
+
+Building the full-corpus baseline index first surfaced a real memory bug: the original
+`build_indices()` loaded an entire dataset's rows into memory and converted the full embeddings
+array to a Python list via `.tolist()` before writing anything — on this 8GB machine that thrashed
+swap badly enough that a build ran ~4 hours wall-clock for ~7 minutes of actual CPU time before
+being killed. Fixed by rewriting it to encode and insert in small bounded chunks
+(`BUILD_CHUNK_SIZE=4000`) using pyarrow's `FixedSizeListArray` directly from the numpy array,
+keeping peak memory flat regardless of dataset size — the real (fixed) build then ran to
+completion in a few hours, correctly, with a small stable memory footprint.
+
+Running the actual benchmark then surfaced Groq free-tier rate-limit gaps: a retry-after regex
+that only matched simple `"Xs"` waits and silently failed to retry on the longer `"YmX.Zs"` format
+used for daily (not just per-minute) quota errors, and too much call volume concentrated on one
+model — `gpt-oss-20b` alone was being asked to do 4–6 calls per question across three different
+roles (compiler's synthesizer, both baselines' answer generation, the judge), exhausting its
+200k-tokens/day free-tier cap well before a 37-question run could finish (worsened by this
+session's own heavy interactive testing eating into the same shared daily pool beforehand). Fixed
+via a shared `groq_utils.call_with_retry` (parses both wait formats, used by planner/synthesizer/
+baseline_rag/benchmark), spreading load across three separate model quotas (`gpt-oss-20b` for the
+compiler's real synthesizer, `gpt-oss-120b` for planner+judge, `qwen/qwen3.6-27b` /
+`qwen/qwen3.8-27b` for the two baselines' answer generation and, as a today-only override, the
+benchmark's compiler-synthesis calls), and checkpointing every judged result to
+`data/processed/benchmark_results.json` immediately so an interrupted run can resume without
+re-spending quota on already-graded questions.
+
+Even with all three quotas spread, a full 37-question run still proved too slow for one sitting
+under free-tier limits (an artifact of this session's cumulative usage, not a per-request cap), so
+the first real numbers are from a **15-question category-representative subset** (4 count, 4 rank,
+1 trend, 1 compare, 1 lookup, 1 cross_dataset, 1 search, 2 abstain — via `run_benchmark(indices=...)`)
+rather than the full 37:
+
+| System | answer_accuracy | numeric_accuracy | abstention_rate | citation_hallucination_rate |
+|---|---|---|---|---|
+| `query_compiler` | **86.7%** | **83.3%** | 13.3% | n/a (guarded structurally) |
+| `naive_rag` | 20.0% | 0.0% | 46.7% | 0.0% |
+| `contextual_rag` | 20.0% | 0.0% | 53.3% | 0.0% |
+
+This is the thesis made measurable: on the 12 questions in this subset requiring real computation
+(count/rank/trend/compare), the query compiler got 83.3% right while **both RAG baselines got
+0%** — not because they hallucinated wrong numbers (citation hallucination is 0% for both), but
+because a handful of retrieved rows genuinely can't answer "how many X" over an 887k-row dataset,
+so they mostly abstained instead (47–53% of the time) rather than guessing. A full 37-question run
+is still pending a quota-fresh session; the harness is resumable so it can pick up cleanly whenever
+run again.
+
 `examples/questions.yaml`: 29 SQL-answerable + 2 search + 6 abstain (37 non-deferred). Offline
 test suite: 59 tests, zero Groq calls (retrieval tests use local models, no network after first
 cache). Live eval (`pytest -m llm`): **27/27 (100%) before hitting Groq's free-tier 200k
@@ -94,12 +148,10 @@ free tier no longer serves Llama 3.3 70B as of this check — confirmed live via
 on Groq), synthesizer = `openai/gpt-oss-20b`. Override either via `--model` or the
 `BOSTON_QUERY_PLANNER_MODEL`/`BOSTON_QUERY_SYNTHESIZER_MODEL` env vars.
 
-Not yet built: conflict detection, the 3-way RAG-comparison evaluation benchmark (naive dense RAG
-vs. contextual hybrid RAG vs. this Query Compiler — the next planned phase).
-
-Not yet built (deferred, tracked in `examples/questions.yaml`'s `deferred` entries and the rest of
-this document): Building Permits, contextual RAG, conflict detection, the 3-way RAG-comparison
-benchmark.
+Not yet built: conflict detection (the evidence-ledger / disagreeing-sources design described
+later in this document). The 3-way RAG-comparison evaluation benchmark is built and has real
+15-question subset results (see Phase 4 above); a full 37-question run is still pending a
+quota-fresh session.
 
 Confirmed schema for the 311 CSVs (columns, types, categorical value sets, known
 `neighborhood`-field taxonomy inconsistencies) is documented in `data/schema_notes.md` — don't
