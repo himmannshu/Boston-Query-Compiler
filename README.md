@@ -185,15 +185,26 @@ python3 -m boston_query.benchmark      # runs the 3-way comparison, checkpointed
                                         # after a quota interruption — already-graded pairs are skipped)
 ```
 
-*(Results pending a full run — Groq's free tier is a genuine constraint at this call volume; see
-`CLAUDE.md` for the latest status.)*
+**Preliminary results** (a 15-question, category-representative subset covering every operation
+type — count/rank/trend/compare/lookup/cross_dataset/search/abstain — with the full 37-question
+run planned as a follow-up):
+
+| System | Answer accuracy | Numeric accuracy | Abstention rate | Citation hallucination |
+|---|---|---|---|---|
+| `query_compiler` | **86.7%** | **83.3%** | 13.3% | n/a (guarded structurally) |
+| `naive_rag` | 20.0% | 0.0% | 46.7% | 0.0% |
+| `contextual_rag` | 20.0% | 0.0% | 53.3% | 0.0% |
+
+On the questions requiring real computation (count/rank/trend/compare), the query compiler got
+83.3% right while both RAG baselines got 0% — not by hallucinating wrong numbers (0% citation
+hallucination for both), but by mostly declining to answer instead of guessing.
 
 ## What's not built yet
 
 - Conflict detection (the evidence-ledger / disagreeing-sources design above) is designed but not
   implemented.
-- The 3-way benchmark harness is built and tested; a clean, complete run's numbers are still
-  pending as of this writing.
+- The 3-way benchmark harness is built and tested, with preliminary results above from a subset
+  run; the full 37-question run is planned as a follow-up.
 
 ## Project layout
 
