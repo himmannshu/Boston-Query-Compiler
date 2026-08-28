@@ -109,7 +109,9 @@ Everything runs at **zero API spend**:
 - Everything else — the DuckDB executor, SQL templates, BM25 via DuckDB's `fts` extension — is
   local and free by construction.
 
-CLI only; no web frontend.
+The CLI is the primary interface. Two additional thin front-doors — an HTTP API and an MCP
+server — reuse the exact same `plan_question` → `execute_plan` → `synthesize` pipeline with no new
+business logic; see [Other front-doors](#other-front-doors-http-api-mcp-server-web-ui) below.
 
 ## Setup
 
@@ -159,6 +161,44 @@ operation type (count, rank, trend, compare, lookup, cross-dataset, search) plus
 abstain cases — the questions were worked out by hand into their expected execution plan *before*
 any planner/executor code was written, to drive the `QueryPlan` schema design rather than the
 other way around.
+
+## Other front-doors: HTTP API, MCP server, web UI
+
+Two additional entry points onto the same core (`src/boston_query/planner.py`,
+`executor.py`, `synthesizer.py`) as the CLI — neither adds new business logic, both are thin
+wrappers over the same `plan_question` → `execute_plan` → `synthesize` calls.
+
+```bash
+pip install -e ".[dev,web]"   # adds fastapi, uvicorn, mcp -- not needed for CLI-only use
+```
+
+**HTTP API** (`src/boston_query/api.py`) — `POST /query {"question": "..."}`, returns the same
+plan/SQL/evidence/answer shape as `boston-query --json`:
+
+```bash
+uvicorn boston_query.api:app --reload
+curl -s -X POST localhost:8000/query -H 'content-type: application/json' \
+  -d '{"question": "how many potholes were reported in Dorchester in 2023?"}'
+```
+
+**MCP server** (`src/boston_query/mcp_server.py`) — exposes one tool, `query_boston_data(question)`,
+over stdio, for use from an MCP client (Claude Desktop, Claude Code):
+
+```bash
+python -m boston_query.mcp_server
+```
+
+Register it in an MCP client config as a stdio server (`command: python`,
+`args: ["-m", "boston_query.mcp_server"]`, `cwd: <repo path>`) — the subprocess needs
+`GROQ_API_KEY` visible to it, so set it in the config's `env` block if the client doesn't already
+inherit your shell's environment.
+
+**Web UI** (`web/`) — a single-page React + TypeScript app: a question box and a results panel
+rendering the plan, SQL, evidence table, and answer, talking to the HTTP API above.
+
+```bash
+cd web && npm install && npm run dev   # proxies /api/* to localhost:8000 -- run the FastAPI server too
+```
 
 ## Evaluation: does the compiler architecture actually help?
 
@@ -253,10 +293,13 @@ src/boston_query/
   retrieval.py       Contextual RAG over building_permits' free-text comments
   synthesizer.py     Evidence -> prose, with a numeric-fidelity guard
   cli.py             `boston-query "..."` entry point
+  api.py             FastAPI front-door -- POST /query, same pipeline as the CLI
+  mcp_server.py      MCP front-door -- one tool, query_boston_data, over stdio
   data_prep.py       Raw CSV -> cleaned Parquet
   baseline_rag.py    Full-corpus naive + contextual RAG baselines, for evaluation only
   benchmark.py        3-way (compiler vs. two RAG baselines) evaluation harness
   groq_utils.py      Retry-with-backoff for Groq's per-minute/per-day rate limits
+web/                 React + TypeScript query UI, talks to api.py
 data/
   schema_notes.md    Confirmed real-data schema, gotchas, and cross-dataset mismatches
 examples/

@@ -1,0 +1,127 @@
+/* index.css's scaffold styling assumes it owns the whole page and switches to a dark
+   background/text scheme under prefers-color-scheme: dark. This app supplies its own
+   light-only design instead, so pin the color scheme rather than mixing with the scaffold's. */
+:root {
+  color-scheme: light;
+}
+
+body {
+  background: #fff;
+}
+
+.app {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 4rem;
+  font-family: system-ui, sans-serif;
+  color: #1a1a1a;
+  text-align: left;
+  background: #fff;
+}
+
+.app h1 {
+  color: #1a1a1a;
+  font-size: 1.75rem;
+  margin-bottom: 0.25rem;
+}
+
+.subtitle {
+  color: #555;
+  margin-top: 0;
+  margin-bottom: 1.5rem;
+}
+
+.query-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.query-row input {
+  flex: 1;
+  padding: 0.6rem 0.8rem;
+  font-size: 1rem;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+}
+
+.query-row button {
+  padding: 0.6rem 1.2rem;
+  font-size: 1rem;
+  border: none;
+  border-radius: 6px;
+  background: #1a1a1a;
+  color: white;
+  cursor: pointer;
+}
+
+.query-row button:disabled {
+  background: #999;
+  cursor: default;
+}
+
+.error {
+  color: #c0392b;
+  margin-top: 1rem;
+}
+
+.card {
+  margin-top: 1.5rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+}
+
+.card h2 {
+  font-size: 0.95rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #666;
+  margin-top: 0;
+  margin-bottom: 0.6rem;
+}
+
+.card pre {
+  background: #f6f6f6;
+  padding: 0.75rem;
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: 0.85rem;
+  margin: 0 0 0.5rem;
+}
+
+.card pre.params {
+  margin-bottom: 0;
+}
+
+.card.abstain {
+  border-color: #f0c14b;
+  background: #fffbea;
+}
+
+.card.answer p {
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.85rem;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid #eee;
+  white-space: nowrap;
+}
+
+th {
+  color: #666;
+  font-weight: 600;
+}

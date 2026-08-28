@@ -20,6 +20,13 @@ dev = [
     "pytest>=8",
     "pytest-cov>=5",
 ]
+# fastapi/uvicorn for the HTTP API, mcp for the MCP server -- both new front-doors onto the
+# existing planner/executor/synthesizer core, not needed for CLI-only use.
+web = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "mcp>=1.2",
+]
 
 [project.scripts]
 boston-query = "boston_query.cli:app"
