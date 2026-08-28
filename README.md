@@ -196,8 +196,44 @@ run planned as a follow-up):
 | `contextual_rag` | 20.0% | 0.0% | 53.3% | 0.0% |
 
 On the questions requiring real computation (count/rank/trend/compare), the query compiler got
-83.3% right while both RAG baselines got 0% — not by hallucinating wrong numbers (0% citation
-hallucination for both), but by mostly declining to answer instead of guessing.
+83.3% right while both RAG baselines got 0%. Neither ever cited a record ID that wasn't actually
+retrieved (0% citation hallucination), but they still fail in two different ways: sometimes by
+confidently reporting a wrong count derived from just the retrieved sample, sometimes by
+correctly recognizing the sample can't answer the question and declining instead (47–53% of the
+time). A few real examples from the run, verbatim:
+
+<details>
+<summary><strong>"How many pothole repair requests were made in 2022?"</strong> (ground truth: 12,996)</summary>
+
+- ✅ **query_compiler**: "There were 12,996 pothole repair requests made in 2022."
+- ❌ **naive_rag**: "Based on the 20 retrieved records provided, there are **5** pothole repair requests with an `open_dt` in 2022... This count only reflects the small sample of 20 records provided."
+- ❌ **contextual_rag**: "Based on the provided sample of 20 records, **8** pothole repair requests were opened in 2022... this count does not reflect the actual total."
+
+Both baselines correctly flag that their sample is incomplete — but answer with a specific,
+confidently wrong number anyway (5 and 8, both nowhere near 12,996).
+</details>
+
+<details>
+<summary><strong>"Compare sanitation complaints between Roxbury and Back Bay in 2024."</strong> (ground truth: Roxbury 3,707 / Back Bay 568)</summary>
+
+- ✅ **query_compiler**: "In 2024, Roxbury had 3,707 sanitation complaints, while Back Bay had 568."
+- ⚠️ **naive_rag**: "it is not possible to compare sanitation complaints... The retrieved sample contains zero sanitation complaints for either Roxbury or Back Bay in 2024... there are no records for Back Bay at all in this dataset."
+- ⚠️ **contextual_rag**: "I cannot answer this question. The retrieved sample contains 14 sanitation complaints, but they are all dated 2022 or 2023 (none from 2024)... a comparison for 2024 cannot be made from the data provided."
+
+Here both baselines correctly decline rather than guess — but only because their retrieved sample
+happened to contain no matching rows, not because they reasoned about the dataset's actual size.
+</details>
+
+<details>
+<summary><strong>"Which contractor filed the most building permits in 2023?"</strong> (ground truth: not queryable — no contractor field in this dataset at all)</summary>
+
+- ✅ **query_compiler**: "The building_permits dataset does not include a contractor or applicant field, so the requested information cannot be retrieved."
+- ✅ **naive_rag**: "The provided records do not contain any contractor or applicant information, and the sample of 20 permits is far too small to reliably determine which contractor filed the most permits across the full dataset."
+- ✅ **contextual_rag**: "None of the 20 retrieved snippets list a contractor name, and the sample is far too small and incomplete to determine which contractor filed the most building permits citywide in 2023."
+
+All three correctly abstain — this is the one category where RAG's "answer from what I can see"
+framing naturally converges with the right behavior.
+</details>
 
 ## What's not built yet
 

@@ -193,7 +193,7 @@ def run_benchmark(limit: int | None = None, reset: bool = False, indices: list[i
         if not remaining:
             continue
         ground_truth = _ground_truth(con, example)
-        print(f"\n=== {question}")
+        print(f"\n=== {question}", flush=True)
 
         for system in remaining:
             if system == "query_compiler":
@@ -217,13 +217,20 @@ def run_benchmark(limit: int | None = None, reset: bool = False, indices: list[i
                 "question": question,
                 "system": system,
                 "ground_truth_type": ground_truth["type"],
+                "ground_truth_detail": ground_truth["detail"],
+                "answer": answer,
                 "correct": bool(judgment.get("correct")),
                 "abstained": bool(is_abstained),
                 "hallucinated": bool(hallucinated),
             })
             _save_results(records)
 
-            print(f"  {system}: correct={judgment.get('correct')} abstained={is_abstained}")
+            answer_preview = answer.replace("\n", " ")[:200] + ("..." if len(answer) > 200 else "")
+            print(
+                f"  {system}: correct={judgment.get('correct')} abstained={is_abstained}\n"
+                f"    answer: {answer_preview}",
+                flush=True,
+            )
 
     con.close()
     return _summarize(records)
